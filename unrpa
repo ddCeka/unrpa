@@ -2,7 +2,7 @@
 """unrpa: Extract files from Ren'Py archives (.rpa)."""
 
 from __future__ import annotations
-import argparse, builtins, concurrent.futures, io, itertools, os, pickle, shutil, struct, sys, threading, traceback, zlib
+import argparse, builtins, concurrent.futures, io, itertools, operator, os, pickle, shutil, struct, sys, threading, traceback, zlib
 from abc import ABCMeta, abstractmethod
 from pathlib import Path
 from typing import Any, BinaryIO, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple, Type, Union, cast
