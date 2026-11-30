@@ -479,6 +479,10 @@ class UnRPA:
         for rel_path, data in index.items():
             try:
                 out_path = self._resolve_safe_output_path(rel_path)
+                # Some archives include explicit directory entries (e.g. "", ".", or trailing slash)
+                if out_path == self.path or rel_path.endswith(("/", "\\")) or out_path.is_dir():
+                    unique_dirs.add(out_path)
+                    continue
                 tasks.append((rel_path, data, out_path))
                 unique_dirs.add(out_path.parent)
             except BaseException as error:
