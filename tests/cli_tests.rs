@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 use unrpa::archive::{ArchiveVersion, RawIndexPart};
 use unrpa::error::UnRPAError;
-use unrpa::extractors::UnRPA;
+use unrpa::extractors::{ExtractOptions, UnRPA};
 use unrpa::zix::{obfuscation_offset, obfuscation_run, obfuscation_sha1, scan_pyo_constants};
 
 fn temp_test_dir(prefix: &str) -> std::path::PathBuf {
@@ -55,25 +55,29 @@ fn build_rpa3_archive(path: &Path, key: u64, entries: &[(&str, &[u8], &[u8])]) {
 #[test]
 fn test_archive_version_detection() {
     let dir = temp_test_dir("detect");
+    let opts = ExtractOptions {
+        jobs: Some(1),
+        ..Default::default()
+    };
 
     let rpa3_path = dir.join("game.rpa");
     fs::write(&rpa3_path, b"RPA-3.0 000000000000002a 1234567890abcdef\n").unwrap();
-    let extractor = UnRPA::new(rpa3_path, None, 0, false, None, false, None, Some(1)).unwrap();
+    let extractor = UnRPA::new(rpa3_path, opts.clone()).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa3);
 
     let rpa2_path = dir.join("legacy.rpa");
     fs::write(&rpa2_path, b"RPA-2.0 0000000000000019\n").unwrap();
-    let extractor2 = UnRPA::new(rpa2_path, None, 0, false, None, false, None, Some(1)).unwrap();
+    let extractor2 = UnRPA::new(rpa2_path, opts.clone()).unwrap();
     assert_eq!(extractor2.detect_version().unwrap(), ArchiveVersion::Rpa2);
 
     let rpi_path = dir.join("old.rpi");
     fs::write(&rpi_path, b"x\x9c").unwrap();
-    let extractor1 = UnRPA::new(rpi_path, None, 0, false, None, false, None, Some(1)).unwrap();
+    let extractor1 = UnRPA::new(rpi_path, opts.clone()).unwrap();
     assert_eq!(extractor1.detect_version().unwrap(), ArchiveVersion::Rpa1);
 
     let bad_path = dir.join("unknown.rpa");
     fs::write(&bad_path, b"NOT-AN-ARCHIVE\n").unwrap();
-    let extractor_bad = UnRPA::new(bad_path, None, 0, false, None, false, None, Some(1)).unwrap();
+    let extractor_bad = UnRPA::new(bad_path, opts).unwrap();
     assert!(matches!(
         extractor_bad.detect_version(),
         Err(UnRPAError::UnknownArchive(_))
@@ -88,7 +92,7 @@ fn test_rpa3_extraction_with_prefixes() {
     let archive_path = dir.join("data.rpa");
     let out_dir = dir.join("out");
 
-    // Full 64-bit key (>= 2^63) verifies `BigInt` (`LONG1`) pickle deserialization.
+    // Full 64-bit key (`>= 2^63`) exercises `BigInt` (`LONG1`) pickle deserialization.
     let key = 0xDEAD_BEEF_CAFE_BABE_u64;
     build_rpa3_archive(
         &archive_path,
@@ -101,13 +105,12 @@ fn test_rpa3_extraction_with_prefixes() {
 
     let extractor = UnRPA::new(
         archive_path,
-        Some(out_dir.clone()),
-        0,
-        true,
-        None,
-        false,
-        None,
-        Some(2),
+        ExtractOptions {
+            output_dir: Some(out_dir.clone()),
+            mkdir: true,
+            jobs: Some(2),
+            ..Default::default()
+        },
     )
     .unwrap();
     extractor.extract_files().unwrap();
@@ -138,13 +141,12 @@ fn test_zip_slip_path_traversal_blocked() {
 
     let extractor = UnRPA::new(
         archive_path,
-        Some(out_dir.clone()),
-        0,
-        true,
-        None,
-        false,
-        None,
-        Some(1),
+        ExtractOptions {
+            output_dir: Some(out_dir),
+            mkdir: true,
+            jobs: Some(1),
+            ..Default::default()
+        },
     )
     .unwrap();
 

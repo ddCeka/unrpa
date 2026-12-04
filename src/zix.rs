@@ -42,11 +42,12 @@ pub fn obfuscation_offset(value: &[u8]) -> Result<u64, UnRPAError> {
 }
 
 pub fn obfuscation_run(data: &mut [u8], key: u64) {
-    for (idx, chunk) in data.chunks_exact_mut(8).enumerate() {
+    let (chunks, _) = data.as_chunks_mut::<8>();
+    for (idx, chunk) in chunks.iter_mut().enumerate() {
         let mk = MAGIC_KEYS[idx % MAGIC_KEYS.len()];
-        let part = u64::from_le_bytes(chunk.try_into().unwrap());
+        let part = u64::from_le_bytes(*chunk);
         let decoded = mk ^ key ^ part;
-        chunk.copy_from_slice(&decoded.to_le_bytes());
+        *chunk = decoded.to_le_bytes();
     }
 }
 
@@ -74,51 +75,43 @@ pub fn scan_pyo_constants(data: &[u8]) -> (Vec<String>, Vec<i32>) {
             let tag = raw_tag & 0x7F;
 
             match tag {
-                0x69 => {
-                    if pos + 4 <= n {
-                        let val = i32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-                        pos += 4;
-                        ints.push(val);
-                        if flagged {
-                            refs.push(RefValue::Other);
+                0x69 if pos + 4 <= n => {
+                    let val = i32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+                    pos += 4;
+                    ints.push(val);
+                    if flagged {
+                        refs.push(RefValue::Other);
+                    }
+                }
+                0x73..=0x75 if pos + 4 <= n => {
+                    let length = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+                    pos += 4;
+                    if length <= n - pos {
+                        let s = String::from_utf8_lossy(&data[pos..pos + length]).into_owned();
+                        pos += length;
+                        strings.push(s.clone());
+                        if flagged || tag == 0x74 {
+                            refs.push(RefValue::Str(s));
                         }
                     }
                 }
-                0x73 | 0x74 | 0x75 => {
-                    if pos + 4 <= n {
-                        let length = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-                        pos += 4;
-                        if length <= n - pos {
-                            let s = String::from_utf8_lossy(&data[pos..pos + length]).into_owned();
-                            pos += length;
-                            strings.push(s.clone());
-                            if flagged || tag == 0x74 {
-                                refs.push(RefValue::Str(s));
-                            }
+                0x7A | 0x5A if pos < n => {
+                    let length = data[pos] as usize;
+                    pos += 1;
+                    if pos + length <= n {
+                        let s: String = data[pos..pos + length].iter().map(|&b| b as char).collect();
+                        pos += length;
+                        strings.push(s.clone());
+                        if flagged || tag == 0x5A {
+                            refs.push(RefValue::Str(s));
                         }
                     }
                 }
-                0x7A | 0x5A => {
-                    if pos < n {
-                        let length = data[pos] as usize;
-                        pos += 1;
-                        if pos + length <= n {
-                            let s: String = data[pos..pos + length].iter().map(|&b| b as char).collect();
-                            pos += length;
-                            strings.push(s.clone());
-                            if flagged || tag == 0x5A {
-                                refs.push(RefValue::Str(s));
-                            }
-                        }
-                    }
-                }
-                0x72 | 0x52 => {
-                    if pos + 4 <= n {
-                        let idx = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
-                        pos += 4;
-                        if let Some(RefValue::Str(s)) = refs.get(idx) {
-                            strings.push(s.clone());
-                        }
+                0x72 | 0x52 if pos + 4 <= n => {
+                    let idx = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+                    pos += 4;
+                    if let Some(RefValue::Str(s)) = refs.get(idx) {
+                        strings.push(s.clone());
                     }
                 }
                 _ => {}
@@ -192,9 +185,7 @@ pub fn find_zix_offset<R: BufRead>(mut reader: R) -> Result<u64, UnRPAError> {
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line)?;
     let last_token = line
-        .split(|b| b.is_ascii_whitespace())
-        .filter(|s| !s.is_empty())
-        .last()
+        .split(|b| b.is_ascii_whitespace()).rfind(|s| !s.is_empty())
         .ok_or_else(|| UnRPAError::InvalidArchiveFormat("Empty ZiX header line".into()))?;
     obfuscation_offset(last_token)
 }
