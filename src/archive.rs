@@ -30,7 +30,7 @@ pub enum ArchiveVersion {
     Rpa32,
     Rpa40,
     Zix12A,
-    /// Caches `(key, read_amount)` extracted during header inspection for use in `postprocess`.
+    /// Stores `(key, read_amount)` populated when `find_offset_and_key` parses `loader.pyo`.
     Zix12B { details: Option<(u64, usize)> },
 }
 
@@ -122,8 +122,8 @@ impl ArchiveVersion {
             }
             Self::Zix12B { details } => {
                 let (key, amount) = zix::inspect_zix_loader(archive_path, true)?;
-                let read_len = amount.ok_or(UnRPAError::IncorrectLoader)?;
-                *details = Some((key, read_len));
+                let amt = amount.ok_or(UnRPAError::IncorrectLoader)?;
+                *details = Some((key, amt));
                 let offset = zix::find_zix_offset(reader)?;
                 Ok((offset, Some(key)))
             }
@@ -139,16 +139,17 @@ impl ArchiveVersion {
                     )
                 })?;
 
-                // `ArchiveView::read` may yield short reads across segment boundaries, so loop until `amount` or EOF.
+                // Loop until `amount` or EOF because `ArchiveView::read` may return partial chunks across segment boundaries.
                 let mut buf = Vec::with_capacity(amount);
-                let mut tmp = [0u8; 8192];
-                while buf.len() < amount {
-                    let to_read = (amount - buf.len()).min(tmp.len());
-                    let n = source.read(&mut tmp[..to_read])?;
+                let mut remaining = amount;
+                while remaining > 0 {
+                    let mut chunk = vec![0u8; remaining.min(8192)];
+                    let n = source.read(&mut chunk)?;
                     if n == 0 {
                         break;
                     }
-                    buf.extend_from_slice(&tmp[..n]);
+                    buf.extend_from_slice(&chunk[..n]);
+                    remaining -= n;
                 }
 
                 zix::obfuscation_run(&mut buf, key);
@@ -169,7 +170,7 @@ enum SegmentSource {
     Archive { offset: u64, remaining: u64 },
 }
 
-/// Streams a multi-segment RPA index entry as a contiguous `Read` source.
+/// Streams virtual archive segments (in-memory prefix bytes + file slices) as a single `Read`.
 pub struct ArchiveView<A> {
     archive: Arc<A>,
     segments: VecDeque<SegmentSource>,
