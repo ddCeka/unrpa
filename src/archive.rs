@@ -1,4 +1,5 @@
 use crate::error::UnRPAError;
+use crate::zix;
 use positioned_io::ReadAt;
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -117,10 +118,17 @@ impl ArchiveVersion {
                     .map_err(|e| UnRPAError::InvalidArchiveFormat(e.to_string()))?;
                 Ok((offset, Some(key)))
             }
-            Self::Zix12A | Self::Zix12B { .. } => {
-                // Delegates to `zix::inspect_zix_loader` and `zix::find_zix_offset`
-                let _ = (reader, archive_path);
-                todo!("Connect to zix module")
+            Self::Zix12A => {
+                let (key, _) = zix::inspect_zix_loader(archive_path, false)?;
+                let offset = zix::find_zix_offset(&mut reader)?;
+                Ok((offset, Some(key)))
+            }
+            Self::Zix12B { details } => {
+                let (key, amount_opt) = zix::inspect_zix_loader(archive_path, true)?;
+                let amount = amount_opt.ok_or(UnRPAError::IncorrectLoader)?;
+                *details = Some((key, amount));
+                let offset = zix::find_zix_offset(&mut reader)?;
+                Ok((offset, Some(key)))
             }
         }
     }
@@ -134,10 +142,16 @@ impl ArchiveVersion {
                     )
                 })?;
                 let mut buf = vec![0u8; amount];
-                let n = source.read(&mut buf)?;
-                buf.truncate(n);
-                // Decode first `amount` bytes via `zix::obfuscation_run(&mut buf, key)`
-                let _ = key;
+                let mut total_read = 0;
+                while total_read < amount {
+                    let n = source.read(&mut buf[total_read..])?;
+                    if n == 0 {
+                        break;
+                    }
+                    total_read += n;
+                }
+                buf.truncate(total_read);
+                zix::obfuscation_run(&mut buf, key);
                 sink.write_all(&buf)?;
                 io::copy(&mut source, &mut sink)?;
                 Ok(())

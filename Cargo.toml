@@ -2,7 +2,7 @@
 name = "unrpa"
 version = "0.1.0"
 edition = "2024"
-description = "Extract files from the RPA archive format."
+description = "Extract files from the RPA archive format (from the Ren'Py Visual Novel Engine)."
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
