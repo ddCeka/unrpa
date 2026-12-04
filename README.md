@@ -2,7 +2,7 @@
 
 A fast, zero-runtime-dependency, single-binary Rust CLI tool and library for inspecting and extracting files from **Ren'Py Visual Novel Engine archives** (`.rpa` / `.rpi`).
 
-This Rust port rewrites the standalone patched `unrpa` CLI into native compiled code, delivering lock-free parallel extraction, lexical Zip-Slip protection, safe passive pickle deserialization, live terminal progress bars, and shell completions without requiring a Python installation.
+This Rust port rewrites the standalone patched [`unrpa`](https://github.com/ddCeka/unrpa/blob/master/python-version/unrpa) CLI into native compiled code, delivering lock-free parallel extraction, lexical Zip-Slip protection, safe passive pickle deserialization, live terminal progress bars, and shell completions without requiring a Python installation.
 
 ---
 
@@ -24,7 +24,7 @@ This Rust port rewrites the standalone patched `unrpa` CLI into native compiled 
 
 ### Prebuilt Binaries
 
-Download the archive for your platform from the **GitHub Releases** page, extract it, and place `unrpa` (`unrpa.exe` on Windows) in a directory on your `PATH`:
+Download the archive for your platform from the [**GitHub Releases**](https://github.com/ddCeka/unrpa/releases/latest) page, extract it, and place `unrpa` (`unrpa.exe` on Windows) in a directory on your `PATH`:
 
 * **Linux (`x86_64` / `aarch64`):** `unrpa-linux-<arch>.tar.gz`
 * **Windows (`x86_64` / `aarch64`):** `unrpa-windows-<arch>.zip`
@@ -131,4 +131,4 @@ unrpa --completions powershell >> $PROFILE
 
 ## License
 
-Licensed under the **GNU General Public License v3.0 or later**. [(`GPL-3.0-or-later`)](LICENSE)
+Licensed under the **GNU General Public License v3.0 or later**. ([`GPL-3.0-or-later`](LICENSE))
