@@ -18,7 +18,7 @@ const MAGIC_KEYS: [u64; 7] = [
 #[derive(Clone)]
 enum RefValue {
     Str(String),
-    Int(i32),
+    Other,
 }
 
 pub fn obfuscation_sha1(code: &str) -> u64 {
@@ -80,7 +80,7 @@ pub fn scan_pyo_constants(data: &[u8]) -> (Vec<String>, Vec<i32>) {
                         pos += 4;
                         ints.push(val);
                         if flagged {
-                            refs.push(RefValue::Int(val));
+                            refs.push(RefValue::Other);
                         }
                     }
                 }
@@ -190,8 +190,7 @@ pub fn inspect_zix_loader(
 
 pub fn find_zix_offset<R: BufRead>(mut reader: R) -> Result<u64, UnRPAError> {
     let mut line = Vec::new();
-    reader.read_until(b'
-', &mut line)?;
+    reader.read_until(b'\n', &mut line)?;
     let last_token = line
         .split(|b| b.is_ascii_whitespace())
         .filter(|s| !s.is_empty())

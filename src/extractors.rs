@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Accepts both `bytes` (Python 2) and `str` (Python 3) pickle dictionary keys.
+/// Deserializes Python pickle keys that may be either `bytes` (Python 2) or `str` (Python 3).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ArchiveKey(String);
 
@@ -114,8 +114,7 @@ impl UnRPA {
         let file = File::open(&self.archive_path)?;
         let mut reader = BufReader::new(file);
         let mut header = Vec::new();
-        reader.read_until(b'
-', &mut header)?;
+        reader.read_until(b'\n', &mut header)?;
 
         let detected: Vec<ArchiveVersion> = ArchiveVersion::ALL
             .iter()
@@ -149,7 +148,7 @@ impl UnRPA {
         file.seek(SeekFrom::Start(offset))?;
         let decoder = ZlibDecoder::new(file);
 
-        // `serde_pickle` only deserializes passive data, preventing pickle code execution.
+        // `serde_pickle` only constructs passive data types, preventing arbitrary code execution.
         let options = serde_pickle::DeOptions::new().replace_unresolved_globals();
         let raw_index: BTreeMap<ArchiveKey, Vec<RawIndexPart>> =
             serde_pickle::from_reader(decoder, options)?;
@@ -185,7 +184,7 @@ impl UnRPA {
         Ok(normalized)
     }
 
-    /// Validates path components lexically so Zip-Slip is blocked before target files exist.
+    /// Rejects Zip-Slip traversal lexically so target files do not need to exist before extraction.
     fn resolve_safe_output_path(&self, relative_path: &str) -> Result<PathBuf, UnRPAError> {
         let mut resolved = self.output_dir.clone();
         let mut depth: usize = 0;
@@ -244,9 +243,8 @@ impl UnRPA {
         for (rel_path, parts) in index {
             match self.resolve_safe_output_path(&rel_path) {
                 Ok(out_path) => {
-                    // Some archives include explicit directory entries (e.g., "", ".", or trailing slash).
                     if out_path == self.output_dir
-                        || rel_path.ends_with(['/', '\'])
+                        || rel_path.ends_with(['/', '\\'])
                         || out_path.is_dir()
                     {
                         unique_dirs.insert(out_path);
@@ -280,13 +278,18 @@ impl UnRPA {
             fs::create_dir_all(&dir)?;
         }
 
-        // Single shared `File` allows lock-free concurrent `read_at` calls across threads.
+        // Share a single file descriptor across threads using lock-free `read_at`.
         let shared_archive = Arc::new(File::open(&self.archive_path)?);
         let completed = AtomicUsize::new(0);
 
         let num_threads = self
             .jobs
-            .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() + 4).unwrap_or(4).min(32))
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| n.get() + 4)
+                    .unwrap_or(4)
+                    .min(32)
+            })
             .max(1);
 
         let pool = rayon::ThreadPoolBuilder::new()
