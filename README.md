@@ -1,29 +1,46 @@
-# unrpa (Standalone Patched Edition)
+# unrpa (Rust Edition)
 
-A fast, zero-dependency, single-file Python CLI tool and library for inspecting and extracting files from **Ren'Py Visual Novel Engine archives** (`.rpa` / `.rpi`).
+A fast, zero-runtime-dependency, single-binary Rust CLI tool and library for inspecting and extracting files from **Ren'Py Visual Novel Engine archives** (`.rpa` / `.rpi`).
 
-This standalone edition consolidates the original `unrpa` v2.3.0 multi-module package into a single portable script hardened with security fixes, multi-threaded extraction, multi-part stream support, and full **Python 3.14+** compatibility.
+This Rust port rewrites the standalone patched `unrpa` CLI into native compiled code, delivering lock-free parallel extraction, lexical Zip-Slip protection, safe passive pickle deserialization, live terminal progress bars, and shell completions without requiring a Python installation.
 
 ---
 
 ## Key Capabilities
 
 * **Broad Archive Format Support:** Automatically detects and extracts `RPA-1.0` (`.rpi`), `RPA-2.0`, `RPA-3.0`, `ALT-1.0`, `RPA-3.2`, `RPA-4.0`, `ZiX-12A`, and `ZiX-12B`.
-* **Zero Third-Party Dependencies:** Runs purely on the Python standard library. Eliminates `uncompyle6` by using a built-in, version-independent `.pyo` constant scanner for ZiX archives.
-* **Python 3.14 & Free-Threading Ready:** Compatible with modern Python interpreters (including `--disable-gil` builds) without relying on version-locked `marshal.loads()` bytecode execution.
-* **Parallel Multi-Threaded Extraction:** Uses `ThreadPoolExecutor` with thread-local file handles (`-j` / `--jobs`) to accelerate extraction of large archives containing thousands of assets.
+* **Single Native Binary:** Compiles to a standalone executable for Linux, Windows, and Android/Termux (`x86_64` and `aarch64`) with no Python interpreter or external shared libraries required.
+* **Built-In ZiX `.pyo` Bytecode Scanner:** Parses raw Python 2.7 / 3.x marshal constant tags directly in Rust (`scan_pyo_constants`) to extract `ZiX-12A` and `ZiX-12B` keys without needing Python or `uncompyle6`.
+* **Lock-Free Parallel Extraction:** Powered by `rayon` and `positioned-io` (`read_at`), allowing worker threads (`-j` / `--jobs`) to read concurrently from a single shared archive file descriptor without mutex contention.
 * **Security Hardened:**
-  * **Zip Slip Protection:** Resolves all destination paths via `pathlib.Path.resolve()` and blocks path-traversal escapes (`../`) outside the extraction directory.
-  * **Restricted Unpickling:** Replaces raw `pickle.loads()` with a `RestrictedUnpickler` whitelist that blocks arbitrary code execution from malicious archive headers.
-* **Multi-Part Index Streaming:** Seamlessly reconstructs split archive entries containing multiple `(offset, length, prefix)` chunks.
-* **Tree & Flat Inspection:** Preview archive contents as a sorted flat file list (`-l`) or an ASCII directory tree (`-t`) before extracting.
+  * **Zip Slip Protection:** Lexically tracks directory nesting depth across every path component (`resolve_safe_output_path`) to block `../` traversal and absolute path escapes before creating any files.
+  * **Safe Passive Unpickling:** Deserializes archive indexes via `serde-pickle` into passive data structures (`Value`), eliminating arbitrary code execution risks and supporting full 64-bit unsigned keys (`>= 2^63`).
+* **Multi-Part Index Streaming:** Seamlessly reconstructs split archive entries containing multiple `(offset, length, prefix)` segments via a zero-copy `std::io::Read` stream (`ArchiveView`).
+* **Live Progress & Tree Inspection:** Displays an interactive `indicatif` progress bar during extraction, or previews archive contents as a sorted flat list (`-l`) or an ASCII directory tree (`-t`).
 
 ---
 
-## Requirements
+## Installation
 
-* **Python 3.8 – 3.14+** (No external `pip` packages required).
-* For `ZiX-12A` and `ZiX-12B` archives only: the game's `loader.pyo` file (found in the game's `renpy/` folder) must be placed in the same directory as the `.rpa` archive.
+### Prebuilt Binaries
+
+Download the archive for your platform from the **GitHub Releases** page, extract it, and place `unrpa` (`unrpa.exe` on Windows) in a directory on your `PATH`:
+
+* **Linux (`x86_64` / `aarch64`):** `unrpa-linux-<arch>.tar.gz`
+* **Windows (`x86_64` / `aarch64`):** `unrpa-windows-<arch>.zip`
+* **Android / Termux (`aarch64`):** `unrpa-android-aarch64.tar.gz`
+
+### Build from Source
+
+Requires Rust 1.85+ (Edition 2024):
+
+```bash
+cargo install --path .
+```
+
+### ZiX Archive Requirement
+
+For `ZiX-12A` and `ZiX-12B` archives only: the game's `loader.pyo` file (found in the game's `renpy/` folder) must be placed in the same directory as the `.rpa` archive.
 
 ---
 
@@ -33,32 +50,50 @@ This standalone edition consolidates the original `unrpa` v2.3.0 multi-module pa
 
 ```bash
 # Extract an archive into the current directory
-python3 unrpa archive.rpa
+unrpa archive.rpa
 
 # Extract into a specific folder (creating missing directories automatically)
-python3 unrpa -m -p ./extracted archive.rpa
+unrpa -m -p ./extracted archive.rpa
 
 # Extract multiple archives at once using 8 worker threads
-python3 unrpa -j 8 -m -p ./extracted archive1.rpa archive2.rpa
+unrpa -j 8 -m -p ./extracted archive1.rpa archive2.rpa
 
 # List all files in a flat list
-python3 unrpa -l archive.rpa
+unrpa -l archive.rpa
 
 # Display archive contents as a directory tree
-python3 unrpa -t archive.rpa
+unrpa -t archive.rpa
 ```
 
 ### Advanced & Recovery Options
 
 ```bash
 # Force a specific archive version if header auto-detection fails
-python3 unrpa -f RPA-3.0 archive.rpa
+unrpa -f RPA-3.0 archive.rpa
 
 # Manually specify decimal offset and key values (including 0)
-python3 unrpa -o 123456 -k 987654321 archive.rpa
+unrpa -o 123456 -k 987654321 archive.rpa
 
 # Continue extracting remaining files even if a single entry is corrupted
-python3 unrpa --continue-on-error archive.rpa
+unrpa --continue-on-error archive.rpa
+```
+
+### Shell Completions
+
+Generate tab-completion scripts for your shell using `--completions`:
+
+```bash
+# Bash
+unrpa --completions bash > ~/.local/share/bash-completion/completions/unrpa
+
+# Zsh
+unrpa --completions zsh > ~/.zfunc/_unrpa
+
+# Fish
+unrpa --completions fish > ~/.config/fish/completions/unrpa.fish
+
+# PowerShell
+unrpa --completions powershell >> $PROFILE
 ```
 
 ### CLI Reference
@@ -76,20 +111,24 @@ python3 unrpa --continue-on-error archive.rpa
 | `-o INT` | `--offset INT` | Override the index offset manually (must be paired with `--key`). |
 | `-k INT` | `--key INT` | Override the deobfuscation key manually (must be paired with `--offset`). |
 | | `--continue-on-error` | Log errors on damaged entries and continue extracting the rest of the archive. |
-| | `--version` | Print program version and exit. |
+| | `--completions SHELL` | Generate shell completion scripts (`bash`, `zsh`, `fish`, `powershell`, `elvish`). |
+| `-h` | `--help` | Print help information and exit. |
+| `-V` | `--version` | Print program version and exit. |
 
 ---
 
-## Summary of Changes vs. Original `unrpa` v2.3.0
+## Summary of Improvements vs. Python Edition
 
-| Area | Original `unrpa` v2.3.0 | Patched `unrpa` | Impact |
+| Area | Standalone Python Edition | Rust Edition | Impact |
 | :--- | :--- | :--- | :--- |
-| **Architecture** | Split across 9 package files (`meta.py`, `view.py`, `errors.py`, `versions/*.py`, etc.). | Consolidated into a single self-contained executable `.py` file. | Zero installation required; portable across systems. |
-| **ZiX Decompilation** | Required `uncompyle6`, which fails on Python 3.9+ bytecode. | Built-in binary constant scanner (`scan_pyo_constants`) that parses raw `.pyo` marshal tags directly. | Works on Python 3.14+ with zero third-party dependencies. |
-| **Extraction Speed** | Single-threaded sequential extraction loop. | Multi-threaded `ThreadPoolExecutor` (`-j` / `--jobs`) with `threading.local()` archive handles. | Substantially faster extraction for archives with thousands of small assets. |
-| **Archive Security (Zip Slip)** | Joined archive paths directly with `os.path.join()`, allowing `../` path traversal. | Validates every resolved target path against the destination root via `Path.resolve()`. | Prevents malicious archives from overwriting files outside the output folder. |
-| **Pickle Deserialization** | Used unrestricted `pickle.loads()` on untrusted archive indexes. | Uses `RestrictedUnpickler` allowing only safe primitive types (`dict`, `list`, `tuple`, `bytes`, `str`, `int`, `float`, `bool`). | Eliminates arbitrary code execution risks from crafted `.rpa` files. |
-| **Multi-Part Streams** | `ArchiveView` read only `next(iter(data))` and dropped subsequent chunks. | `ArchiveView` queues and streams all `(offset, length, prefix)` parts sequentially. | Prevents silent truncation on split archive entries. |
-| **CLI `--offset` / `--key`** | Checked `if args.key and args.offset:`, treating `0` as missing. | Checks `if args.key is not None and args.offset is not None:`. | Allows valid `0` offsets or keys without CLI errors. |
-| **Terminal Output** | Exited on error with black text, hiding text on dark terminals. | Resets terminal color properly. | Keeps terminal prompts readable after an error. |
-| **File I/O & Typing** | Used `os.path`, manual chunk loops, and duplicate imports. | Uses `pathlib.Path`, `shutil.copyfileobj()`, and `from __future__ import annotations`. | Cleaner code, faster C-level stream copying, and full type safety. |
+| **Distribution** | Requires Python 3.8–3.14+ installed on the host. | Compiles to a single self-contained native binary. | Instant startup with zero runtime dependencies. |
+| **Parallel I/O** | Opened separate per-thread file handles via `threading.local()`. | Shares one `File` across `rayon` threads via `positioned-io` (`read_at`). | Lower OS descriptor overhead and lock-free concurrent reads. |
+| **64-Bit Keys** | Python arbitrary-precision integers handled natively. | Parses `serde-pickle` `BigInt` (`LONG1`/`LONG4`) values directly into `u64`. | Full 64-bit unsigned key support (`>= 2^63`) without overflow. |
+| **Progress Feedback** | Printed per-file percentage lines on TTYs. | Renders a live `indicatif` progress bar on interactive terminals (with clean fallback when piped). | Clearer visual feedback on large archives without breaking log pipelines. |
+| **Shell Ergonomics** | Manual flag entry only. | Built-in `--completions` generator via `clap_complete`. | Native tab-completion across Bash, Zsh, Fish, PowerShell, and Elvish. |
+
+---
+
+## License
+
+Licensed under the **GNU General Public License v3.0 or later**. [(`GPL-3.0-or-later`)](LICENSE)
