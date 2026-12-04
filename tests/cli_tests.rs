@@ -158,7 +158,7 @@ fn test_zip_slip_path_traversal_blocked() {
 #[test]
 fn test_zix_obfuscation_and_pyo_scanner() {
     assert_eq!(obfuscation_sha1("abc12345xyz"), 2_217_605);
-    assert_eq!(obfuscation_offset(b"345fed12"), 0x21345def);
+    assert_eq!(obfuscation_offset(b"345fed12").unwrap(), 0x21345def);
 
     let original = b"0123456789abcdefTAIL";
     let mut buf = *original;
