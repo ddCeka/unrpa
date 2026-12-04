@@ -7,7 +7,6 @@ use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Represents a single segment entry from the RPA pickle index.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum RawIndexPart {
@@ -15,7 +14,6 @@ pub enum RawIndexPart {
     Complex(u64, u64, #[serde(with = "serde_bytes")] Vec<u8>),
 }
 
-/// Normalized segment after deobfuscation.
 #[derive(Debug, Clone)]
 pub struct ComplexIndexPart {
     pub offset: u64,
@@ -23,7 +21,6 @@ pub struct ComplexIndexPart {
     pub prefix: Vec<u8>,
 }
 
-/// All supported RPA archive formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveVersion {
     Rpa1,
@@ -33,7 +30,7 @@ pub enum ArchiveVersion {
     Rpa32,
     Rpa40,
     Zix12A,
-    /// Stores `(key, read_amount)` once `find_offset_and_key` inspects `loader.pyo`.
+    /// Caches `(key, read_amount)` resolved from `loader.pyo` for use during postprocessing.
     Zix12B { details: Option<(u64, usize)> },
 }
 
@@ -120,14 +117,14 @@ impl ArchiveVersion {
             }
             Self::Zix12A => {
                 let (key, _) = zix::inspect_zix_loader(archive_path, false)?;
-                let offset = zix::find_zix_offset(&mut reader)?;
+                let offset = zix::find_zix_offset(reader)?;
                 Ok((offset, Some(key)))
             }
             Self::Zix12B { details } => {
-                let (key, amount_opt) = zix::inspect_zix_loader(archive_path, true)?;
-                let amount = amount_opt.ok_or(UnRPAError::IncorrectLoader)?;
+                let (key, amount) = zix::inspect_zix_loader(archive_path, true)?;
+                let amount = amount.ok_or(UnRPAError::IncorrectLoader)?;
                 *details = Some((key, amount));
-                let offset = zix::find_zix_offset(&mut reader)?;
+                let offset = zix::find_zix_offset(reader)?;
                 Ok((offset, Some(key)))
             }
         }
@@ -141,16 +138,9 @@ impl ArchiveVersion {
                         "find_offset_and_key must be called before postprocess".into(),
                     )
                 })?;
-                let mut buf = vec![0u8; amount];
-                let mut total_read = 0;
-                while total_read < amount {
-                    let n = source.read(&mut buf[total_read..])?;
-                    if n == 0 {
-                        break;
-                    }
-                    total_read += n;
-                }
-                buf.truncate(total_read);
+                let mut buf = Vec::with_capacity(amount);
+                // ArchiveView may return short reads across segment boundaries.
+                (&mut source).take(amount as u64).read_to_end(&mut buf)?;
                 zix::obfuscation_run(&mut buf, key);
                 sink.write_all(&buf)?;
                 io::copy(&mut source, &mut sink)?;
@@ -169,7 +159,7 @@ enum SegmentSource {
     Archive { offset: u64, remaining: u64 },
 }
 
-/// Streams one or more archive segments seamlessly via `std::io::Read`.
+/// Concatenates in-memory prefix bytes and positioned archive slices as a single `Read` stream.
 pub struct ArchiveView<A> {
     archive: Arc<A>,
     segments: VecDeque<SegmentSource>,

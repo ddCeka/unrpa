@@ -1,228 +1,230 @@
-use clap::{ArgAction, ArgGroup, Parser};
-use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use clap::{ArgGroup, Parser, ValueEnum};
+use std::path::PathBuf;
 use std::process;
 use unrpa::archive::ArchiveVersion;
 use unrpa::error::UnRPAError;
 use unrpa::extractors::UnRPA;
 
-#[derive(Parser, Debug)]
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum ForcedVersionArg {
+    #[value(name = "RPA-1.0", alias = "rpa-1.0")]
+    Rpa1,
+    #[value(name = "RPA-2.0", alias = "rpa-2.0")]
+    Rpa2,
+    #[value(name = "RPA-3.0", alias = "rpa-3.0")]
+    Rpa3,
+    #[value(name = "ALT-1.0", alias = "alt-1.0")]
+    Alt1,
+    #[value(name = "ZiX-12A", alias = "zix-12a")]
+    Zix12A,
+    #[value(name = "ZiX-12B", alias = "zix-12b")]
+    Zix12B,
+    #[value(name = "RPA-3.2", alias = "rpa-3.2")]
+    Rpa32,
+    #[value(name = "RPA-4.0", alias = "rpa-4.0")]
+    Rpa40,
+}
+
+impl From<ForcedVersionArg> for ArchiveVersion {
+    fn from(arg: ForcedVersionArg) -> Self {
+        match arg {
+            ForcedVersionArg::Rpa1 => ArchiveVersion::Rpa1,
+            ForcedVersionArg::Rpa2 => ArchiveVersion::Rpa2,
+            ForcedVersionArg::Rpa3 => ArchiveVersion::Rpa3,
+            ForcedVersionArg::Alt1 => ArchiveVersion::Alt1,
+            ForcedVersionArg::Zix12A => ArchiveVersion::Zix12A,
+            ForcedVersionArg::Zix12B => ArchiveVersion::Zix12B { details: None },
+            ForcedVersionArg::Rpa32 => ArchiveVersion::Rpa32,
+            ForcedVersionArg::Rpa40 => ArchiveVersion::Rpa40,
+        }
+    }
+}
+
+#[derive(Parser)]
 #[command(
     name = "unrpa",
     version = "0.1.0",
     about = "Extract files from the RPA archive format (from the Ren'Py Visual Novel Engine)."
 )]
-#[command(group(
-    ArgGroup::new("action")
-        .args(["list", "tree"])
-        .multiple(false)
-))]
+#[command(group(ArgGroup::new("action").args(["list", "tree"])))]
 struct Cli {
-    /// Increase verbosity (default: 1).
-    #[arg(short = 'v', long = "verbose", action = ArgAction::Count, default_value_t = 1)]
+    #[arg(short = 'v', long = "verbose", action = clap::ArgAction::Count)]
     verbose: u8,
 
-    /// No non-essential output.
-    #[arg(short = 's', long = "silent", action = ArgAction::SetTrue)]
+    #[arg(short = 's', long = "silent", conflicts_with = "verbose")]
     silent: bool,
 
-    /// List archive contents.
-    #[arg(short = 'l', long = "list")]
+    #[arg(short = 'l', long = "list", help = "list archive contents.")]
     list: bool,
 
-    /// List contents as a tree.
-    #[arg(short = 't', long = "tree")]
+    #[arg(short = 't', long = "tree", help = "list contents as a tree.")]
     tree: bool,
 
-    /// Extract files to path (default: current directory).
-    #[arg(short = 'p', long = "path")]
+    #[arg(
+        short = 'p',
+        long = "path",
+        conflicts_with = "action",
+        help = "extract files to path (default: current directory)."
+    )]
     path: Option<PathBuf>,
 
-    /// Create missing directories in extraction path.
-    #[arg(short = 'm', long = "mkdir")]
+    #[arg(
+        short = 'm',
+        long = "mkdir",
+        requires = "path",
+        help = "create missing directories in extraction path."
+    )]
     mkdir: bool,
 
-    /// Number of parallel extraction worker threads.
-    #[arg(short = 'j', long = "jobs")]
+    #[arg(short = 'j', long = "jobs", help = "number of parallel extraction worker threads.")]
     jobs: Option<usize>,
 
-    /// Continue extraction on error.
-    #[arg(long = "continue-on-error", help_heading = "Advanced Arguments")]
+    #[arg(long = "continue-on-error", help_heading = "Advanced Options", help = "continue extraction on error.")]
     continue_on_error: bool,
 
-    /// Force archive version: RPA-1.0, RPA-2.0, RPA-3.0, ALT-1.0, ZiX-12A, ZiX-12B, RPA-3.2, RPA-4.0.
-    #[arg(short = 'f', long = "force", value_name = "VERSION", help_heading = "Advanced Arguments")]
-    version: Option<String>,
+    #[arg(
+        short = 'f',
+        long = "force",
+        value_enum,
+        ignore_case = true,
+        help_heading = "Advanced Options",
+        help = "force archive version."
+    )]
+    version: Option<ForcedVersionArg>,
 
-    /// Override archive header offset.
-    #[arg(short = 'o', long = "offset", help_heading = "Advanced Arguments")]
+    #[arg(
+        short = 'o',
+        long = "offset",
+        requires = "key",
+        help_heading = "Advanced Options",
+        help = "override archive header offset."
+    )]
     offset: Option<u64>,
 
-    /// Override archive header key.
-    #[arg(short = 'k', long = "key", help_heading = "Advanced Arguments")]
+    #[arg(
+        short = 'k',
+        long = "key",
+        requires = "offset",
+        help_heading = "Advanced Options",
+        help = "override archive header key."
+    )]
     key: Option<u64>,
 
-    /// Archive(s) to extract.
-    #[arg(value_name = "FILENAME", required = true)]
+    #[arg(required = true, value_name = "FILENAME", help = "archive(s) to extract.")]
     files: Vec<PathBuf>,
 }
 
-#[derive(Default)]
 struct TreeNode {
-    children: BTreeMap<String, TreeNode>,
+    name: String,
+    children: Vec<TreeNode>,
 }
 
 impl TreeNode {
-    fn insert(&mut self, components: &[String]) {
-        if let Some((first, rest)) = components.split_first() {
-            self.children.entry(first.clone()).or_default().insert(rest);
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            children: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, parts: &[&str]) {
+        if let Some((&first, rest)) = parts.split_first() {
+            if let Some(child) = self.children.iter_mut().find(|c| c.name == first) {
+                child.insert(rest);
+            } else {
+                let mut child = TreeNode::new(first.to_owned());
+                child.insert(rest);
+                self.children.push(child);
+            }
         }
     }
 
     fn print_lines(&self, prefix: &str) {
-        let len = self.children.len();
-        for (idx, (name, child)) in self.children.iter().enumerate() {
-            let is_last = idx + 1 == len;
-            let branch = if is_last { "└--- " } else { "├--- " };
-            let next_prefix = if is_last {
-                format!("{prefix}     ")
+        for (i, child) in self.children.iter().enumerate() {
+            let is_last = i + 1 == self.children.len();
+            if is_last {
+                println!("{prefix}└--- {}", child.name);
+                child.print_lines(&format!("{prefix}     "));
             } else {
-                format!("{prefix}|    ")
-            };
-            println!("{prefix}{branch}{name}");
-            child.print_lines(&next_prefix);
+                println!("{prefix}├--- {}", child.name);
+                child.print_lines(&format!("{prefix}|    "));
+            }
         }
     }
 }
 
-fn parse_version(name: &str) -> Option<ArchiveVersion> {
-    ArchiveVersion::ALL
-        .iter()
-        .copied()
-        .find(|v| v.name().eq_ignore_ascii_case(name))
-}
+fn run(cli: Cli) -> Result<(), UnRPAError> {
+    let verbosity = if cli.silent { 0 } else { 1 + cli.verbose };
+    let forced_version = cli.version.map(ArchiveVersion::from);
+    let offset_and_key = cli.offset.zip(cli.key);
 
-fn cli_error(msg: &str) -> ! {
-    eprintln!("error: {msg}");
-    process::exit(2);
-}
-
-fn run_tree(extractor: &UnRPA) -> Result<(), UnRPAError> {
-    let mut version = match extractor.forced_version {
-        Some(v) => v,
-        None => extractor.detect_version()?,
-    };
-    let index = extractor.get_index(&mut version)?;
-    let mut root = TreeNode::default();
-
-    for path_str in index.keys() {
-        let parts: Vec<String> = Path::new(path_str)
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(os_str) => Some(os_str.to_string_lossy().into_owned()),
-                _ => None,
-            })
-            .collect();
-        root.insert(&parts);
+    if !cli.mkdir
+        && let Some(ref p) = cli.path
+        && !p.is_dir()
+    {
+        return Err(UnRPAError::OutputDirectoryNotFound(p.clone()));
     }
 
-    println!("{}", extractor.archive_path.display());
-    root.print_lines("");
-    Ok(())
-}
+    for file_path in &cli.files {
+        if !file_path.is_file() {
+            eprintln!("error: No such file: “{}”.", file_path.display());
+            process::exit(2);
+        }
 
-fn run_list(extractor: &UnRPA) -> Result<(), UnRPAError> {
-    extractor.log(
-        UnRPA::INFO,
-        &format!("Listing files in {}:", extractor.archive_path.display()),
-        None,
-    );
-    let mut version = match extractor.forced_version {
-        Some(v) => v,
-        None => extractor.detect_version()?,
-    };
-    let index = extractor.get_index(&mut version)?;
-    for path in index.keys() {
-        println!("{path}");
+        let extractor = UnRPA::new(
+            file_path.clone(),
+            cli.path.clone(),
+            verbosity,
+            cli.mkdir,
+            forced_version,
+            cli.continue_on_error,
+            offset_and_key,
+            cli.jobs,
+        )?;
+
+        if cli.list {
+            extractor.log(
+                UnRPA::INFO,
+                &format!("Listing files in {}:", file_path.display()),
+                None,
+            );
+            let mut ver = match forced_version {
+                Some(v) => v,
+                None => extractor.detect_version()?,
+            };
+            let index = extractor.get_index(&mut ver)?;
+            for path in index.keys() {
+                println!("{path}");
+            }
+        } else if cli.tree {
+            let mut ver = match forced_version {
+                Some(v) => v,
+                None => extractor.detect_version()?,
+            };
+            let index = extractor.get_index(&mut ver)?;
+            let mut root = TreeNode::new(file_path.display().to_string());
+            for path in index.keys() {
+                let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+                root.insert(&parts);
+            }
+            println!("{}", root.name);
+            root.print_lines("");
+        } else {
+            extractor.extract_files()?;
+        }
     }
+
     Ok(())
 }
 
 fn main() {
     let cli = Cli::parse();
-    let verbosity = if cli.silent { 0 } else { cli.verbose };
-
-    let provided_version = match &cli.version {
-        Some(v_str) => match parse_version(v_str) {
-            Some(v) => Some(v),
-            None => {
-                let valid: Vec<&str> = ArchiveVersion::ALL.iter().map(|v| v.name()).collect();
-                cli_error(&format!(
-                    "Unrecognised version. Must be one of: {}.",
-                    valid.join(", ")
-                ));
-            }
-        },
-        None => None,
-    };
-
-    let provided_offset_and_key = match (cli.offset, cli.key) {
-        (Some(o), Some(k)) => Some((o, k)),
-        (None, None) => None,
-        _ => cli_error("If you set --key or --offset, you must set both."),
-    };
-
-    let is_listing = cli.list || cli.tree;
-    if is_listing && cli.path.is_some() {
-        cli_error("Option --path: only valid when extracting.");
-    }
-    if cli.mkdir && cli.path.is_none() {
-        cli_error("Option --mkdir: only valid when --path is set.");
-    }
-    if !cli.mkdir {
-        if let Some(ref p) = cli.path {
-            if !p.is_dir() {
-                cli_error(&format!(
-                    "No such directory: “{}”. Use --mkdir to create it.",
-                    p.display()
-                ));
-            }
-        }
-    }
-
-    for file_path in &cli.files {
-        if !file_path.is_file() {
-            cli_error(&format!("No such file: “{}”.", file_path.display()));
-        }
-
-        let result = (|| -> Result<(), UnRPAError> {
-            let extractor = UnRPA::new(
-                file_path.clone(),
-                cli.path.clone(),
-                verbosity,
-                cli.mkdir,
-                provided_version,
-                cli.continue_on_error,
-                provided_offset_and_key,
-                cli.jobs,
-            )?;
-
-            if cli.list {
-                run_list(&extractor)
-            } else if cli.tree {
-                run_tree(&extractor)
-            } else {
-                extractor.extract_files()
-            }
-        })();
-
-        if let Err(err) = result {
-            let help_msg = err
-                .cli_help()
-                .map(|h| format!("\n{h}"))
-                .unwrap_or_default();
-            eprintln!("\n\x1b[31m{err}{help_msg}\x1b[0m");
-            process::exit(1);
-        }
+    if let Err(err) = run(cli) {
+        let help = err
+            .cli_help()
+            .map(|h| format!("\n{h}"))
+            .unwrap_or_default();
+        eprintln!("\n\x1b[31m{err}{help}\x1b[0m");
+        process::exit(1);
     }
 }

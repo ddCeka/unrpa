@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Deserializes Python pickle dictionary keys that may be either `bytes` or `str`.
+/// Accepts both `bytes` (Python 2) and `str` (Python 3) pickle dictionary keys.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct ArchiveKey(String);
 
@@ -104,7 +104,6 @@ impl UnRPA {
         }
     }
 
-    /// Detects archive format using extension and header line.
     pub fn detect_version(&self) -> Result<ArchiveVersion, UnRPAError> {
         let ext = self
             .archive_path
@@ -115,7 +114,8 @@ impl UnRPA {
         let file = File::open(&self.archive_path)?;
         let mut reader = BufReader::new(file);
         let mut header = Vec::new();
-        reader.read_until(b'\n', &mut header)?;
+        reader.read_until(b'
+', &mut header)?;
 
         let detected: Vec<ArchiveVersion> = ArchiveVersion::ALL
             .iter()
@@ -136,7 +136,6 @@ impl UnRPA {
         }
     }
 
-    /// Reads, decompresses, unpickles, and deobfuscates the RPA index.
     pub fn get_index(
         &self,
         version: &mut ArchiveVersion,
@@ -150,7 +149,7 @@ impl UnRPA {
         file.seek(SeekFrom::Start(offset))?;
         let decoder = ZlibDecoder::new(file);
 
-        // `serde_pickle` only deserializes passive data types (no arbitrary code execution)
+        // `serde_pickle` only deserializes passive data, preventing pickle code execution.
         let options = serde_pickle::DeOptions::new().replace_unresolved_globals();
         let raw_index: BTreeMap<ArchiveKey, Vec<RawIndexPart>> =
             serde_pickle::from_reader(decoder, options)?;
@@ -186,7 +185,7 @@ impl UnRPA {
         Ok(normalized)
     }
 
-    /// Prevents Zip-Slip path traversal without requiring target files to exist yet.
+    /// Validates path components lexically so Zip-Slip is blocked before target files exist.
     fn resolve_safe_output_path(&self, relative_path: &str) -> Result<PathBuf, UnRPAError> {
         let mut resolved = self.output_dir.clone();
         let mut depth: usize = 0;
@@ -214,7 +213,6 @@ impl UnRPA {
         Ok(resolved)
     }
 
-    /// Extracts all files in parallel using Rayon and positioned I/O.
     pub fn extract_files(&self) -> Result<(), UnRPAError> {
         self.log(
             Self::ERROR,
@@ -240,15 +238,15 @@ impl UnRPA {
             return Ok(());
         }
 
-        // 1. Validate paths and collect unique directories upfront
         let mut tasks = Vec::with_capacity(total_files);
         let mut unique_dirs = BTreeSet::new();
 
         for (rel_path, parts) in index {
             match self.resolve_safe_output_path(&rel_path) {
                 Ok(out_path) => {
+                    // Some archives include explicit directory entries (e.g., "", ".", or trailing slash).
                     if out_path == self.output_dir
-                        || rel_path.ends_with(['/', '\\'])
+                        || rel_path.ends_with(['/', '\'])
                         || out_path.is_dir()
                     {
                         unique_dirs.insert(out_path);
@@ -282,18 +280,13 @@ impl UnRPA {
             fs::create_dir_all(&dir)?;
         }
 
-        // 2. Open archive once for lock-free concurrent `read_at` calls across threads
+        // Single shared `File` allows lock-free concurrent `read_at` calls across threads.
         let shared_archive = Arc::new(File::open(&self.archive_path)?);
         let completed = AtomicUsize::new(0);
 
         let num_threads = self
             .jobs
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map(|n| n.get() + 4)
-                    .unwrap_or(4)
-                    .min(32)
-            })
+            .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get() + 4).unwrap_or(4).min(32))
             .max(1);
 
         let pool = rayon::ThreadPoolBuilder::new()
@@ -301,7 +294,6 @@ impl UnRPA {
             .build()
             .map_err(|e| UnRPAError::ErrorExtractingFile(e.to_string()))?;
 
-        // 3. Execute parallel extraction
         pool.install(|| {
             tasks.par_iter().try_for_each(|(rel_path, parts, out_path)| {
                 let idx = completed.fetch_add(1, Ordering::Relaxed);

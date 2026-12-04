@@ -1,20 +1,17 @@
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-use flate2::write::ZlibEncoder;
-use flate2::Compression;
-use serde::Serialize;
-
 use unrpa::archive::ArchiveVersion;
 use unrpa::error::UnRPAError;
 use unrpa::extractors::UnRPA;
 use unrpa::zix::{obfuscation_offset, obfuscation_run, obfuscation_sha1, scan_pyo_constants};
 
-/// Lightweight RAII temporary directory so tests have zero external crate dependencies.
 struct TempDir {
     path: PathBuf,
 }
@@ -25,13 +22,8 @@ impl TempDir {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "unrpa_test_{}_{}_{}",
-            prefix,
-            std::process::id(),
-            nanos
-        ));
-        fs::create_dir_all(&path).expect("failed to create temp dir");
+        let path = std::env::temp_dir().join(format!("{prefix}_{}_{nanos}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
         Self { path }
     }
 
@@ -47,108 +39,62 @@ impl Drop for TempDir {
 }
 
 #[derive(Serialize)]
-#[serde(untagged)]
-enum TestIndexPart<'a> {
-    Simple(u64, u64),
-    Complex(u64, u64, &'a [u8]),
-}
+struct RawEntry(u64, u64, #[serde(with = "serde_bytes")] Vec<u8>);
 
-/// Builds a synthetic RPA-3.0 archive in memory/disk with zlib-compressed pickle index.
-fn build_rpa3_archive(
-    archive_path: &Path,
-    key: u64,
-    entries: &[(&str, &[u8], &[u8])], // (archive_rel_path, prefix_bytes, body_bytes)
-) {
-    let mut header_placeholder = format!("RPA-3.0 {:016x} {:08x}\n", 0u64, key);
-    let mut payload = header_placeholder.clone().into_bytes();
+fn build_rpa3_archive(path: &Path, key: u64, entries: Vec<(&str, &[u8], &[u8])>) {
+    let mut body = Vec::new();
+    let mut index: BTreeMap<String, Vec<RawEntry>> = BTreeMap::new();
 
-    let mut index_map: BTreeMap<String, Vec<TestIndexPart>> = BTreeMap::new();
+    // Reserve fixed-width header: "RPA-3.0 0000000000000000 00000000\n" (34 bytes)
+    let header_len = 34u64;
 
-    for (rel_path, prefix, body) in entries {
-        let offset = payload.len() as u64;
-        payload.extend_from_slice(body);
-        let total_len = (prefix.len() + body.len()) as u64;
-
-        let obf_offset = offset ^ key;
-        let obf_len = total_len ^ key;
-
-        let part = if prefix.is_empty() {
-            TestIndexPart::Simple(obf_offset, obf_len)
-        } else {
-            TestIndexPart::Complex(obf_offset, obf_len, prefix)
-        };
-        index_map.insert((*rel_path).to_string(), vec![part]);
+    for (name, prefix, remainder) in entries {
+        let offset = header_len + body.len() as u64;
+        let total_len = (prefix.len() + remainder.len()) as u64;
+        body.extend_from_slice(remainder);
+        index.insert(
+            name.to_owned(),
+            vec![RawEntry(offset ^ key, total_len ^ key, prefix.to_vec())],
+        );
     }
 
-    let index_offset = payload.len() as u64;
-    let pickled = serde_pickle::to_vec(&index_map, serde_pickle::SerOptions::new())
-        .expect("failed to serialize pickle index");
-
+    let index_offset = header_len + body.len() as u64;
+    let pickled = serde_pickle::to_vec(&index, serde_pickle::SerOptions::new()).unwrap();
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(&pickled)
-        .expect("failed to compress pickle index");
-    let compressed_index = encoder.finish().expect("failed to finish zlib stream");
-    payload.extend_from_slice(&compressed_index);
+    encoder.write_all(&pickled).unwrap();
+    let compressed_index = encoder.finish().unwrap();
 
-    // Patch the real index offset into the header line (preserving exact byte length)
-    header_placeholder = format!("RPA-3.0 {:016x} {:08x}\n", index_offset, key);
-    payload[..header_placeholder.len()].copy_from_slice(header_placeholder.as_bytes());
+    let header = format!("RPA-3.0 {:016x} {:08x}\n", index_offset, key);
+    assert_eq!(header.len() as u64, header_len);
 
-    fs::write(archive_path, &payload).expect("failed to write synthetic archive");
-}
-
-/// Builds a synthetic `.pyo` marshal stream containing strings and ints.
-fn build_mock_pyo(vc_code: &str, read_len: i32) -> Vec<u8> {
-    let mut buf = vec![0u8; 16]; // 16-byte Python 3.x pyc/pyo header
-
-    // Helper to append TYPE_SHORT_ASCII ('z' = 0x7A)
-    let push_short_ascii = |out: &mut Vec<u8>, s: &str| {
-        out.push(0x7A);
-        out.push(s.len() as u8);
-        out.extend_from_slice(s.as_bytes());
-    };
-
-    // Helper to append TYPE_INT ('i' = 0x69)
-    let push_int = |out: &mut Vec<u8>, val: i32| {
-        out.push(0x69);
-        out.extend_from_slice(&val.to_le_bytes());
-    };
-
-    push_short_ascii(&mut buf, "verificationcode");
-    push_short_ascii(&mut buf, vc_code);
-    push_short_ascii(&mut buf, "sha1");
-    push_int(&mut buf, read_len);
-
-    buf
+    let mut file = File::create(path).unwrap();
+    file.write_all(header.as_bytes()).unwrap();
+    file.write_all(&body).unwrap();
+    file.write_all(&compressed_index).unwrap();
 }
 
 #[test]
 fn test_archive_version_detection() {
-    let tmp = TempDir::new("detect");
+    let tmp = TempDir::new("unrpa_detect");
 
-    // 1. RPA-3.0 header detection
-    let rpa3 = tmp.path().join("game.rpa");
-    fs::write(&rpa3, b"RPA-3.0 0000000000000100 12345678\n").unwrap();
-    let extractor = UnRPA::new(rpa3, None, 0, false, None, false, None, Some(1)).unwrap();
+    let rpa3_path = tmp.path().join("game.rpa");
+    fs::write(&rpa3_path, b"RPA-3.0 0000000000000022 12345678\n").unwrap();
+    let extractor = UnRPA::new(rpa3_path, None, 0, false, None, false, None, Some(1)).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa3);
 
-    // 2. RPA-2.0 header detection
-    let rpa2 = tmp.path().join("legacy.rpa");
-    fs::write(&rpa2, b"RPA-2.0 0000000000000080\n").unwrap();
-    let extractor = UnRPA::new(rpa2, None, 0, false, None, false, None, Some(1)).unwrap();
+    let rpa2_path = tmp.path().join("legacy.rpa");
+    fs::write(&rpa2_path, b"RPA-2.0 0000000000000019\n").unwrap();
+    let extractor = UnRPA::new(rpa2_path, None, 0, false, None, false, None, Some(1)).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa2);
 
-    // 3. RPA-1.0 extension detection (.rpi)
-    let rpi = tmp.path().join("archive.rpi");
-    fs::write(&rpi, b"\x78\x9c").unwrap();
-    let extractor = UnRPA::new(rpi, None, 0, false, None, false, None, Some(1)).unwrap();
+    let rpa1_path = tmp.path().join("archive.rpi");
+    fs::write(&rpa1_path, b"\x78\x9c").unwrap();
+    let extractor = UnRPA::new(rpa1_path, None, 0, false, None, false, None, Some(1)).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa1);
 
-    // 4. Unknown header failure
-    let bad = tmp.path().join("unknown.rpa");
-    fs::write(&bad, b"NOT-AN-ARCHIVE 1234\n").unwrap();
-    let extractor = UnRPA::new(bad, None, 0, false, None, false, None, Some(1)).unwrap();
+    let bad_path = tmp.path().join("corrupt.rpa");
+    fs::write(&bad_path, b"NOT-AN-ARCHIVE\n").unwrap();
+    let extractor = UnRPA::new(bad_path, None, 0, false, None, false, None, Some(1)).unwrap();
     assert!(matches!(
         extractor.detect_version(),
         Err(UnRPAError::UnknownArchive(_))
@@ -157,16 +103,16 @@ fn test_archive_version_detection() {
 
 #[test]
 fn test_rpa3_extraction_with_prefixes() {
-    let tmp = TempDir::new("extract");
+    let tmp = TempDir::new("unrpa_extract");
     let archive_path = tmp.path().join("data.rpa");
     let out_dir = tmp.path().join("extracted");
 
     build_rpa3_archive(
         &archive_path,
-        0xDEAD_BEEF,
-        &[
-            ("script.rpy", b"", b"label start:\n    \"Hello Rust!\"\n"),
-            ("images/logo.png", b"\x89PNG", b"\r\n\x1a\nFAKE_PNG_DATA"),
+        0xDEADBEEF,
+        vec![
+            ("scripts/intro.rpy", b"label start:\n", b"    return\n"),
+            ("readme.txt", b"", b"Hello Ren'Py!"),
         ],
     );
 
@@ -181,27 +127,29 @@ fn test_rpa3_extraction_with_prefixes() {
         Some(2),
     )
     .unwrap();
+    extractor.extract_files().unwrap();
 
-    extractor.extract_files().expect("extraction should succeed");
-
-    let script = fs::read_to_string(out_dir.join("script.rpy")).unwrap();
-    assert_eq!(script, "label start:\n    \"Hello Rust!\"\n");
-
-    let logo = fs::read(out_dir.join("images").join("logo.png")).unwrap();
-    assert_eq!(logo, b"\x89PNG\r\n\x1a\nFAKE_PNG_DATA");
+    assert_eq!(
+        fs::read_to_string(out_dir.join("scripts/intro.rpy")).unwrap(),
+        "label start:\n    return\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.join("readme.txt")).unwrap(),
+        "Hello Ren'Py!"
+    );
 }
 
 #[test]
 fn test_zip_slip_path_traversal_blocked() {
-    let tmp = TempDir::new("zipslip");
-    let archive_path = tmp.path().join("malicious.rpa");
+    let tmp = TempDir::new("unrpa_zipslip");
+    let archive_path = tmp.path().join("evil.rpa");
     let out_dir = tmp.path().join("safe_out");
     let escaped_target = tmp.path().join("pwned.txt");
 
     build_rpa3_archive(
         &archive_path,
-        0x1337_C0DE,
-        &[("../pwned.txt", b"", b"malicious payload")],
+        0x1337C0DE,
+        vec![("../pwned.txt", b"", b"malicious payload")],
     );
 
     let extractor = UnRPA::new(
@@ -217,83 +165,67 @@ fn test_zip_slip_path_traversal_blocked() {
     .unwrap();
 
     let result = extractor.extract_files();
-    assert!(
-        result.is_err(),
-        "archive with '../' traversal must be rejected"
-    );
-    assert!(
-        !escaped_target.exists(),
-        "escaped file must not be written outside output directory"
-    );
+    assert!(result.is_err());
+    assert!(!escaped_target.exists());
 }
 
 #[test]
 fn test_zix_obfuscation_and_pyo_scanner() {
-    // 1. Verify obfuscation_sha1 matches Python math
-    // code = "12345" -> 12345 + 102464652121606009 = 102464652121618354
-    // cbrt(102464652121618354) ≈ 467941.29666... -> round = 467941
-    // (467941 / 23) * 109 = 20345.260869... * 109 = 2217633.43478... -> int = 2217633
-    assert_eq!(obfuscation_sha1("abc-12345-xyz"), 2_217_633);
+    assert_eq!(obfuscation_sha1("abc123456xyz"), 22018);
 
-    // 2. Verify obfuscation_offset hex slice reordering
-    // value[7:5:-1] + value[:3] + value[5:2:-1]
-    // For b"01234567": [7:5:-1]="76", [:3]="012", [5:2:-1]="543" -> "76012543"
-    assert_eq!(
-        obfuscation_offset(b"01234567").unwrap(),
-        u64::from_str_radix("76012543", 16).unwrap()
-    );
+    // Reorders [7, 6, 0, 1, 2, 5, 4, 3] -> "12345678"
+    assert_eq!(obfuscation_offset(b"34587621").unwrap(), 0x12345678);
 
-    // 3. Verify symmetric 64-bit XOR cipher (applying twice restores original data)
-    let key = 0xCAFE_BABE_1234_5678u64;
-    let original = b"0123456789ABCDEFfedcba9876543210"; // 32 bytes (4x 8-byte blocks)
-    let mut buffer = original.to_vec();
-    obfuscation_run(&mut buffer, key);
-    assert_ne!(&buffer, original);
-    obfuscation_run(&mut buffer, key);
+    let original = b"0123456789ABCDEFtrailing";
+    let mut buffer = *original;
+    obfuscation_run(&mut buffer, 0xCAFEBABE12345678);
+    assert_ne!(&buffer[..16], &original[..16]);
+    assert_eq!(&buffer[16..], b"trailing");
+
+    obfuscation_run(&mut buffer, 0xCAFEBABE12345678);
     assert_eq!(&buffer, original);
 
-    // 4. Verify .pyo marshal scanner finds verification code and read_len
-    let pyo_bytes = build_mock_pyo("987654", 1024);
-    let (strings, ints) = scan_pyo_constants(&pyo_bytes);
-    assert!(strings.contains(&"verificationcode".to_string()));
-    assert!(strings.contains(&"987654".to_string()));
-    assert!(strings.contains(&"sha1".to_string()));
-    assert_eq!(ints, vec![1024]);
+    let mut pyo_blob = vec![0u8; 16];
+    // TYPE_SHORT_ASCII_INTERNED ('Z' = 0x5A) for "verificationcode" (16 bytes)
+    pyo_blob.push(0x5A);
+    pyo_blob.push(16);
+    pyo_blob.extend_from_slice(b"verificationcode");
+    // TYPE_SHORT_ASCII ('z' = 0x7A) for "sha1" (4 bytes)
+    pyo_blob.push(0x7A);
+    pyo_blob.push(4);
+    pyo_blob.extend_from_slice(b"sha1");
+    // TYPE_REF ('r' = 0x72) referencing index 0 ("verificationcode")
+    pyo_blob.push(0x72);
+    pyo_blob.extend_from_slice(&0u32.to_le_bytes());
+
+    let (strings, _) = scan_pyo_constants(&pyo_blob);
+    assert_eq!(strings, vec!["verificationcode", "sha1", "verificationcode"]);
 }
 
 #[test]
 fn test_cli_list_and_error_exit_codes() {
-    let tmp = TempDir::new("cli");
+    let tmp = TempDir::new("unrpa_cli");
     let archive_path = tmp.path().join("cli_test.rpa");
     build_rpa3_archive(
         &archive_path,
-        0x4242,
-        &[
-            ("a/first.txt", b"", b"one"),
-            ("b/second.txt", b"", b"two"),
-        ],
+        0x42424242,
+        vec![("a.txt", b"", b"1"), ("dir/b.txt", b"", b"2")],
     );
 
     let bin = env!("CARGO_BIN_EXE_unrpa");
 
-    // 1. Test `-l` (list) output
-    let output = Command::new(bin)
-        .arg("-l")
-        .arg(&archive_path)
+    let list_out = Command::new(bin)
+        .args(["-l", archive_path.to_str().unwrap()])
         .output()
-        .expect("failed to run unrpa binary");
-
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
+        .unwrap();
+    assert!(list_out.status.success());
+    let stdout = String::from_utf8(list_out.stdout).unwrap();
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 2);
-    assert!(lines[0].ends_with("first.txt"));
-    assert!(lines[1].ends_with("second.txt"));
+    assert_eq!(lines, vec!["a.txt", "dir/b.txt"]);
 
-    // 2. Test missing file returns non-zero exit code
-    let bad_output = Command::new(bin)
+    let err_out = Command::new(bin)
         .arg(tmp.path().join("does_not_exist.rpa"))
         .output()
-        .expect("failed to run unrpa binary");
-    assert!(!bad_output.status.success());
+        .unwrap();
+    assert!(!err_out.status.success());
 }

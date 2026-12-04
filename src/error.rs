@@ -35,7 +35,6 @@ pub enum UnRPAError {
 }
 
 impl UnRPAError {
-    /// Mirrors `cmd_line_help` from the Python exception classes.
     pub fn cli_help(&self) -> Option<&'static str> {
         match self {
             Self::OutputDirectoryNotFound(_) => Some("If you want to create it, use --mkdir."),
