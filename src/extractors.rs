@@ -154,7 +154,11 @@ impl UnRPA {
 
         let dict = match root {
             PickleValue::Dict(d) => d,
-            _ => return Err(UnRPAError::InvalidArchiveFormat("Expected dict index".into())),
+            _ => {
+                return Err(UnRPAError::InvalidArchiveFormat(
+                    "Expected dict index".into(),
+                ));
+            }
         };
 
         let mut normalized = BTreeMap::new();
@@ -168,17 +172,27 @@ impl UnRPA {
 
             let entries = match v_val {
                 PickleValue::List(l) | PickleValue::Tuple(l) => l,
-                _ => return Err(UnRPAError::InvalidArchiveFormat("Expected entry list".into())),
+                _ => {
+                    return Err(UnRPAError::InvalidArchiveFormat(
+                        "Expected entry list".into(),
+                    ));
+                }
             };
 
             let mut mapped_parts = Vec::with_capacity(entries.len());
             for entry in entries {
                 let tuple = match entry {
                     PickleValue::Tuple(t) | PickleValue::List(t) => t,
-                    _ => return Err(UnRPAError::InvalidArchiveFormat("Expected segment tuple".into())),
+                    _ => {
+                        return Err(UnRPAError::InvalidArchiveFormat(
+                            "Expected segment tuple".into(),
+                        ));
+                    }
                 };
                 if tuple.len() < 2 {
-                    return Err(UnRPAError::InvalidArchiveFormat("Segment tuple too short".into()));
+                    return Err(UnRPAError::InvalidArchiveFormat(
+                        "Segment tuple too short".into(),
+                    ));
                 }
 
                 let raw_off = pickle_value_to_u64(&tuple[0])?;
@@ -334,41 +348,45 @@ impl UnRPA {
             .map_err(|e| UnRPAError::ErrorExtractingFile(e.to_string()))?;
 
         let extract_result = pool.install(|| {
-            tasks.par_iter().try_for_each(|(rel_path, parts, out_path)| {
-                if let Some(ref bar) = pb {
-                    bar.set_message(rel_path.clone());
-                } else {
-                    self.log(Self::INFO, rel_path, Some(rel_path));
-                }
+            tasks
+                .par_iter()
+                .try_for_each(|(rel_path, parts, out_path)| {
+                    if let Some(ref bar) = pb {
+                        bar.set_message(rel_path.clone());
+                    } else {
+                        self.log(Self::INFO, rel_path, Some(rel_path));
+                    }
 
-                let result = (|| -> Result<(), UnRPAError> {
-                    let view = ArchiveView::new(Arc::clone(&shared_archive), parts);
-                    let mut out_file = File::create(out_path)?;
-                    version.postprocess(view, &mut out_file)?;
-                    Ok(())
-                })();
+                    let result = (|| -> Result<(), UnRPAError> {
+                        let view = ArchiveView::new(Arc::clone(&shared_archive), parts);
+                        let mut out_file = File::create(out_path)?;
+                        version.postprocess(view, &mut out_file)?;
+                        Ok(())
+                    })();
 
-                if let Some(ref bar) = pb {
-                    bar.inc(1);
-                }
+                    if let Some(ref bar) = pb {
+                        bar.inc(1);
+                    }
 
-                match result {
-                    Ok(()) => Ok(()),
-                    Err(err) => {
-                        if self.continue_on_error {
-                            let msg = format!("Error extracting {rel_path}, continuing. Detail: {err}.");
-                            if let Some(ref bar) = pb {
-                                bar.println(msg);
+                    match result {
+                        Ok(()) => Ok(()),
+                        Err(err) => {
+                            if self.continue_on_error {
+                                let msg = format!(
+                                    "Error extracting {rel_path}, continuing. Detail: {err}."
+                                );
+                                if let Some(ref bar) = pb {
+                                    bar.println(msg);
+                                } else {
+                                    self.log(Self::ERROR, &msg, None);
+                                }
+                                Ok(())
                             } else {
-                                self.log(Self::ERROR, &msg, None);
+                                Err(UnRPAError::ErrorExtractingFile(err.to_string()))
                             }
-                            Ok(())
-                        } else {
-                            Err(UnRPAError::ErrorExtractingFile(err.to_string()))
                         }
                     }
-                }
-            })
+                })
         });
 
         if let Some(bar) = pb {

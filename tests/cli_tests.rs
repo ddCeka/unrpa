@@ -1,5 +1,5 @@
-use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;

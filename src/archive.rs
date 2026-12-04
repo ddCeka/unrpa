@@ -31,7 +31,9 @@ pub enum ArchiveVersion {
     Rpa40,
     Zix12A,
     /// Stores `(key, read_amount)` once `find_offset_and_key` inspects `loader.pyo`.
-    Zix12B { details: Option<(u64, usize)> },
+    Zix12B {
+        details: Option<(u64, usize)>,
+    },
 }
 
 impl ArchiveVersion {
@@ -93,7 +95,9 @@ impl ArchiveVersion {
                 reader.read_line(&mut line)?;
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 if parts.len() < 3 {
-                    return Err(UnRPAError::InvalidArchiveFormat("Malformed RPA-3 header".into()));
+                    return Err(UnRPAError::InvalidArchiveFormat(
+                        "Malformed RPA-3 header".into(),
+                    ));
                 }
                 let offset = u64::from_str_radix(parts[1], 16)
                     .map_err(|e| UnRPAError::InvalidArchiveFormat(e.to_string()))?;
@@ -106,7 +110,9 @@ impl ArchiveVersion {
                 reader.read_line(&mut line)?;
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 if parts.len() < 3 {
-                    return Err(UnRPAError::InvalidArchiveFormat("Malformed ALT-1.0 header".into()));
+                    return Err(UnRPAError::InvalidArchiveFormat(
+                        "Malformed ALT-1.0 header".into(),
+                    ));
                 }
                 let key = u64::from_str_radix(parts[1], 16)
                     .map_err(|e| UnRPAError::InvalidArchiveFormat(e.to_string()))?
@@ -130,7 +136,11 @@ impl ArchiveVersion {
         }
     }
 
-    pub fn postprocess<R: Read, W: Write>(&self, mut source: R, mut sink: W) -> Result<(), UnRPAError> {
+    pub fn postprocess<R: Read, W: Write>(
+        &self,
+        mut source: R,
+        mut sink: W,
+    ) -> Result<(), UnRPAError> {
         match self {
             Self::Zix12B { details } => {
                 let (key, amount) = details.ok_or_else(|| {

@@ -30,15 +30,16 @@ pub fn obfuscation_sha1(code: &str) -> u64 {
 
 pub fn obfuscation_offset(value: &[u8]) -> Result<u64, UnRPAError> {
     if value.len() < 8 {
-        return Err(UnRPAError::InvalidArchiveFormat("ZiX header token too short".into()));
+        return Err(UnRPAError::InvalidArchiveFormat(
+            "ZiX header token too short".into(),
+        ));
     }
     let reordered = [
         value[7], value[6], value[0], value[1], value[2], value[5], value[4], value[3],
     ];
     let hex_str = std::str::from_utf8(&reordered)
         .map_err(|_| UnRPAError::InvalidArchiveFormat("Invalid UTF-8 in ZiX offset".into()))?;
-    u64::from_str_radix(hex_str, 16)
-        .map_err(|e| UnRPAError::InvalidArchiveFormat(e.to_string()))
+    u64::from_str_radix(hex_str, 16).map_err(|e| UnRPAError::InvalidArchiveFormat(e.to_string()))
 }
 
 pub fn obfuscation_run(data: &mut [u8], key: u64) {
@@ -84,7 +85,8 @@ pub fn scan_pyo_constants(data: &[u8]) -> (Vec<String>, Vec<i32>) {
                     }
                 }
                 0x73..=0x75 if pos + 4 <= n => {
-                    let length = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
+                    let length =
+                        u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
                     pos += 4;
                     if length <= n - pos {
                         let s = String::from_utf8_lossy(&data[pos..pos + length]).into_owned();
@@ -99,7 +101,8 @@ pub fn scan_pyo_constants(data: &[u8]) -> (Vec<String>, Vec<i32>) {
                     let length = data[pos] as usize;
                     pos += 1;
                     if pos + length <= n {
-                        let s: String = data[pos..pos + length].iter().map(|&b| b as char).collect();
+                        let s: String =
+                            data[pos..pos + length].iter().map(|&b| b as char).collect();
                         pos += length;
                         strings.push(s.clone());
                         if flagged || tag == 0x5A {
@@ -185,7 +188,8 @@ pub fn find_zix_offset<R: BufRead>(mut reader: R) -> Result<u64, UnRPAError> {
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line)?;
     let last_token = line
-        .split(|b| b.is_ascii_whitespace()).rfind(|s| !s.is_empty())
+        .split(|b| b.is_ascii_whitespace())
+        .rfind(|s| !s.is_empty())
         .ok_or_else(|| UnRPAError::InvalidArchiveFormat("Empty ZiX header line".into()))?;
     obfuscation_offset(last_token)
 }

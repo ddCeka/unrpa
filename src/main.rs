@@ -38,16 +38,28 @@ struct Cli {
     )]
     tree: bool,
 
-    #[arg(short = 'p', long = "path", help = "Extract files to path (default: current directory).")]
+    #[arg(
+        short = 'p',
+        long = "path",
+        help = "Extract files to path (default: current directory)."
+    )]
     path: Option<PathBuf>,
 
     #[arg(short = 'm', long = "mkdir", action = ArgAction::SetTrue, help = "Create missing directories in extraction path.")]
     mkdir: bool,
 
-    #[arg(short = 'j', long = "jobs", help = "Number of parallel extraction worker threads.")]
+    #[arg(
+        short = 'j',
+        long = "jobs",
+        help = "Number of parallel extraction worker threads."
+    )]
     jobs: Option<usize>,
 
-    #[arg(long = "completions", value_enum, help = "Generate shell completion script and exit.")]
+    #[arg(
+        long = "completions",
+        value_enum,
+        help = "Generate shell completion script and exit."
+    )]
     completions: Option<Shell>,
 
     #[arg(
@@ -83,7 +95,11 @@ struct Cli {
     )]
     key: Option<u64>,
 
-    #[arg(value_name = "FILENAME", required_unless_present = "completions", help = "Archive(s) to extract.")]
+    #[arg(
+        value_name = "FILENAME",
+        required_unless_present = "completions",
+        help = "Archive(s) to extract."
+    )]
     files: Vec<PathBuf>,
 }
 
@@ -238,10 +254,7 @@ fn main() {
         });
 
         if let Err(err) = run {
-            let help = err
-                .cli_help()
-                .map(|h| format!("\n{h}"))
-                .unwrap_or_default();
+            let help = err.cli_help().map(|h| format!("\n{h}")).unwrap_or_default();
             eprintln!("\n\x1b[31m{err}{help}\x1b[0m");
             std::process::exit(1);
         }

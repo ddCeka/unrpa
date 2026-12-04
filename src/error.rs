@@ -12,13 +12,17 @@ pub enum UnRPAError {
     #[error("Auto-detection failed because version is ambiguous: {0}.")]
     AmbiguousArchive(String),
 
-    #[error("There was an error while trying to extract a file from the archive.\nError Detail: {0}")]
+    #[error(
+        "There was an error while trying to extract a file from the archive.\nError Detail: {0}"
+    )]
     ErrorExtractingFile(String),
 
     #[error("Security error: Archive attempted path traversal ({0}).")]
     PathTraversal(String),
 
-    #[error("Extracting ZiX archives requires “loader.pyo” alongside the archive (expected at “{0}”).")]
+    #[error(
+        "Extracting ZiX archives requires “loader.pyo” alongside the archive (expected at “{0}”)."
+    )]
     LoaderRequired(PathBuf),
 
     #[error("The provided “loader.pyo” file does not match the game this archive came from.")]
@@ -38,9 +42,9 @@ impl UnRPAError {
     pub fn cli_help(&self) -> Option<&'static str> {
         match self {
             Self::OutputDirectoryNotFound(_) => Some("If you want to create it, use --mkdir."),
-            Self::UnknownArchive(_) => {
-                Some("You can try using --force to force a specific version rather than relying on auto-detection.")
-            }
+            Self::UnknownArchive(_) => Some(
+                "You can try using --force to force a specific version rather than relying on auto-detection.",
+            ),
             Self::AmbiguousArchive(_) => {
                 Some("You can try using --force to force these versions and see what works.")
             }
