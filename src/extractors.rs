@@ -1,8 +1,8 @@
-use crate::archive::{ArchiveVersion, ArchiveView, ComplexIndexPart, RawIndexPart};
+use crate::archive::{ArchiveVersion, ArchiveView, ComplexIndexPart};
 use crate::error::UnRPAError;
 use flate2::read::ZlibDecoder;
 use rayon::prelude::*;
-use serde::de::{self, Deserializer};
+use serde_pickle::{HashableValue, Value as PickleValue};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, IsTerminal, Seek, SeekFrom};
@@ -10,35 +10,63 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Deserializes Python pickle keys that may be either `bytes` (Python 2) or `str` (Python 3).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct ArchiveKey(String);
-
-impl<'de> serde::Deserialize<'de> for ArchiveKey {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct KeyVisitor;
-
-        impl<'de> de::Visitor<'de> for KeyVisitor {
-            type Value = ArchiveKey;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a UTF-8 string or raw byte path")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(ArchiveKey(v.to_owned()))
-            }
-
-            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                Ok(ArchiveKey(String::from_utf8_lossy(v).into_owned()))
-            }
+fn pickle_value_to_u64(val: &PickleValue) -> Result<u64, UnRPAError> {
+    match val {
+        PickleValue::I64(n) => u64::try_from(*n)
+            .map_err(|_| UnRPAError::InvalidArchiveFormat("Negative integer in RPA index".into())),
+        PickleValue::Int(big) => {
+            // `serde-pickle` exposes its own `num-bigint` version, so convert via decimal string
+            // to avoid version-mismatch errors without adding a direct `num-bigint` dependency.
+            let digits = big.to_str_radix(10);
+            digits.parse::<u64>().map_err(|_| {
+                UnRPAError::InvalidArchiveFormat(format!("Integer out of u64 range: {digits}"))
+            })
         }
-
-        deserializer.deserialize_any(KeyVisitor)
+        other => Err(UnRPAError::InvalidArchiveFormat(format!(
+            "Expected integer in RPA index, got {other:?}"
+        ))),
     }
+}
+
+fn parse_index_part(val: PickleValue, key: Option<u64>) -> Result<ComplexIndexPart, UnRPAError> {
+    let items = match val {
+        PickleValue::Tuple(v) | PickleValue::List(v) => v,
+        other => {
+            return Err(UnRPAError::InvalidArchiveFormat(format!(
+                "Expected tuple/list entry in RPA index, got {other:?}"
+            )));
+        }
+    };
+
+    if items.len() < 2 {
+        return Err(UnRPAError::InvalidArchiveFormat(
+            "RPA index entry has fewer than 2 elements".into(),
+        ));
+    }
+
+    let raw_off = pickle_value_to_u64(&items[0])?;
+    let raw_len = pickle_value_to_u64(&items[1])?;
+    let prefix = match items.get(2) {
+        Some(PickleValue::Bytes(b)) => b.clone(),
+        Some(PickleValue::String(s)) => s.as_bytes().to_vec(),
+        None => Vec::new(),
+        Some(other) => {
+            return Err(UnRPAError::InvalidArchiveFormat(format!(
+                "Expected bytes prefix in RPA index, got {other:?}"
+            )));
+        }
+    };
+
+    let (offset, length) = match key {
+        Some(k) => (raw_off ^ k, raw_len ^ k),
+        None => (raw_off, raw_len),
+    };
+
+    Ok(ComplexIndexPart {
+        offset,
+        length,
+        prefix,
+    })
 }
 
 pub struct UnRPA {
@@ -148,43 +176,54 @@ impl UnRPA {
         file.seek(SeekFrom::Start(offset))?;
         let decoder = ZlibDecoder::new(file);
 
-        // `serde_pickle` only constructs passive data types, preventing arbitrary code execution.
+        // `value_from_reader` parses passive pickle AST values (no code execution)
+        // and preserves `LONG1`/`LONG4` integers above `i64::MAX` as `PickleValue::Int`.
         let options = serde_pickle::DeOptions::new().replace_unresolved_globals();
-        let raw_index: BTreeMap<ArchiveKey, Vec<RawIndexPart>> =
-            serde_pickle::from_reader(decoder, options)?;
+        let root = serde_pickle::value_from_reader(decoder, options)?;
+
+        let entries = match root {
+            PickleValue::Dict(map) => map,
+            other => {
+                return Err(UnRPAError::InvalidArchiveFormat(format!(
+                    "Expected top-level dict in RPA index, got {other:?}"
+                )));
+            }
+        };
 
         let mut normalized = BTreeMap::new();
-        for (ArchiveKey(raw_path), parts) in raw_index {
-            let clean_path = raw_path.replace('/', std::path::MAIN_SEPARATOR_STR);
-            let mapped_parts = parts
-                .into_iter()
-                .map(|part| {
-                    let (raw_off, raw_len, prefix) = match part {
-                        RawIndexPart::Simple(o, l) => (o, l, Vec::new()),
-                        RawIndexPart::Complex(o, l, p) => (o, l, p),
-                    };
-                    match key {
-                        Some(k) => ComplexIndexPart {
-                            offset: raw_off ^ k,
-                            length: raw_len ^ k,
-                            prefix,
-                        },
-                        None => ComplexIndexPart {
-                            offset: raw_off,
-                            length: raw_len,
-                            prefix,
-                        },
-                    }
-                })
-                .collect();
+        for (k_val, v_val) in entries {
+            let raw_path = match k_val {
+                HashableValue::String(s) => s,
+                HashableValue::Bytes(b) => String::from_utf8_lossy(&b).into_owned(),
+                other => {
+                    return Err(UnRPAError::InvalidArchiveFormat(format!(
+                        "Unsupported dictionary key in RPA index: {other:?}"
+                    )));
+                }
+            };
 
+            let raw_parts = match v_val {
+                PickleValue::List(list) | PickleValue::Tuple(list) => list,
+                other => {
+                    return Err(UnRPAError::InvalidArchiveFormat(format!(
+                        "Expected list of segments for '{raw_path}', got {other:?}"
+                    )));
+                }
+            };
+
+            let mut mapped_parts = Vec::with_capacity(raw_parts.len());
+            for part in raw_parts {
+                mapped_parts.push(parse_index_part(part, key)?);
+            }
+
+            let clean_path = raw_path.replace('/', std::path::MAIN_SEPARATOR_STR);
             normalized.insert(clean_path, mapped_parts);
         }
 
         Ok(normalized)
     }
 
-    /// Rejects Zip-Slip traversal lexically so target files do not need to exist before extraction.
+    /// Prevents Zip-Slip path traversal without requiring target files to exist yet.
     fn resolve_safe_output_path(&self, relative_path: &str) -> Result<PathBuf, UnRPAError> {
         let mut resolved = self.output_dir.clone();
         let mut depth: usize = 0;
@@ -278,7 +317,7 @@ impl UnRPA {
             fs::create_dir_all(&dir)?;
         }
 
-        // Share a single file descriptor across threads using lock-free `read_at`.
+        // Open archive once for lock-free concurrent `read_at` calls across threads.
         let shared_archive = Arc::new(File::open(&self.archive_path)?);
         let completed = AtomicUsize::new(0);
 

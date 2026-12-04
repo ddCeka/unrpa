@@ -88,8 +88,8 @@ fn test_rpa3_extraction_with_prefixes() {
     let archive_path = dir.join("data.rpa");
     let out_dir = dir.join("out");
 
-    // Use a 63-bit key so `serde_pickle` encodes XORed offsets as signed `i64` rather than `BigInt`.
-    let key = 0x1A2B_3C4D_5E6F_7081_u64;
+    // Full 64-bit key (>= 2^63) verifies `BigInt` (`LONG1`) pickle deserialization.
+    let key = 0xDEAD_BEEF_CAFE_BABE_u64;
     build_rpa3_archive(
         &archive_path,
         key,

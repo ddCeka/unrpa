@@ -1,17 +1,129 @@
 use crate::error::UnRPAError;
 use crate::zix;
 use positioned_io::ReadAt;
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Accepts `u128`/`i128` via `FlexU64` because `serde-pickle` emits `BigInt` (`LONG1`) for values >= `2^63`.
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum RawIndexPart {
     Simple(u64, u64),
     Complex(u64, u64, #[serde(with = "serde_bytes")] Vec<u8>),
+}
+
+struct FlexU64(u64);
+
+impl<'de> Deserialize<'de> for FlexU64 {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct U64Visitor;
+
+        impl<'de> Visitor<'de> for U64Visitor {
+            type Value = FlexU64;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an unsigned 64-bit integer")
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexU64(v))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                u64::try_from(v)
+                    .map(FlexU64)
+                    .map_err(|_| E::custom("negative integer in index"))
+            }
+
+            fn visit_u128<E: de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                u64::try_from(v)
+                    .map(FlexU64)
+                    .map_err(|_| E::custom("integer exceeds u64::MAX"))
+            }
+
+            fn visit_i128<E: de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                u64::try_from(v)
+                    .map(FlexU64)
+                    .map_err(|_| E::custom("integer out of u64 range"))
+            }
+        }
+
+        deserializer.deserialize_any(U64Visitor)
+    }
+}
+
+struct FlexBytes(Vec<u8>);
+
+impl<'de> Deserialize<'de> for FlexBytes {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct BytesVisitor;
+
+        impl<'de> Visitor<'de> for BytesVisitor {
+            type Value = FlexBytes;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a byte buffer or string")
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                Ok(FlexBytes(v.to_vec()))
+            }
+
+            fn visit_byte_buf<E: de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(FlexBytes(v))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexBytes(v.as_bytes().to_vec()))
+            }
+        }
+
+        deserializer.deserialize_any(BytesVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawIndexPart {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct PartVisitor;
+
+        impl<'de> Visitor<'de> for PartVisitor {
+            type Value = RawIndexPart;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a 2- or 3-element RPA index tuple")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let FlexU64(offset) = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let FlexU64(length) = seq
+                    .next_element()?
+                    .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+
+                match seq.next_element::<FlexBytes>()? {
+                    Some(FlexBytes(prefix)) => Ok(RawIndexPart::Complex(offset, length, prefix)),
+                    None => Ok(RawIndexPart::Simple(offset, length)),
+                }
+            }
+        }
+
+        deserializer.deserialize_seq(PartVisitor)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -30,7 +142,7 @@ pub enum ArchiveVersion {
     Rpa32,
     Rpa40,
     Zix12A,
-    /// Stores `(key, read_amount)` populated when `find_offset_and_key` parses `loader.pyo`.
+    /// `details` stores `(key, read_amount)` populated when `find_offset_and_key` parses `loader.pyo`.
     Zix12B { details: Option<(u64, usize)> },
 }
 
@@ -122,8 +234,8 @@ impl ArchiveVersion {
             }
             Self::Zix12B { details } => {
                 let (key, amount) = zix::inspect_zix_loader(archive_path, true)?;
-                let amt = amount.ok_or(UnRPAError::IncorrectLoader)?;
-                *details = Some((key, amt));
+                let amount = amount.ok_or(UnRPAError::IncorrectLoader)?;
+                *details = Some((key, amount));
                 let offset = zix::find_zix_offset(reader)?;
                 Ok((offset, Some(key)))
             }
@@ -139,18 +251,17 @@ impl ArchiveVersion {
                     )
                 })?;
 
-                // Loop until `amount` or EOF because `ArchiveView::read` may return partial chunks across segment boundaries.
-                let mut buf = Vec::with_capacity(amount);
-                let mut remaining = amount;
-                while remaining > 0 {
-                    let mut chunk = vec![0u8; remaining.min(8192)];
-                    let n = source.read(&mut chunk)?;
+                let mut buf = vec![0u8; amount];
+                let mut filled = 0;
+                // Loop because `ArchiveView::read` yields one segment per call.
+                while filled < amount {
+                    let n = source.read(&mut buf[filled..])?;
                     if n == 0 {
                         break;
                     }
-                    buf.extend_from_slice(&chunk[..n]);
-                    remaining -= n;
+                    filled += n;
                 }
+                buf.truncate(filled);
 
                 zix::obfuscation_run(&mut buf, key);
                 sink.write_all(&buf)?;
@@ -170,7 +281,7 @@ enum SegmentSource {
     Archive { offset: u64, remaining: u64 },
 }
 
-/// Streams virtual archive segments (in-memory prefix bytes + file slices) as a single `Read`.
+/// Concatenates in-memory prefix bytes and on-disk archive slices into a single `Read` stream.
 pub struct ArchiveView<A> {
     archive: Arc<A>,
     segments: VecDeque<SegmentSource>,
