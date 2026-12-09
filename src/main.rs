@@ -147,17 +147,59 @@ fn cli_error(msg: &str) -> ! {
     std::process::exit(2);
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.2} {}", UNITS[unit])
+    }
+}
+
+fn print_archive_summary(
+    extractor: &UnRPA,
+    version: ArchiveVersion,
+    index: &BTreeMap<String, Vec<unrpa::archive::ComplexIndexPart>>,
+) {
+    if extractor.verbosity > UnRPA::ERROR {
+        let total_bytes: u64 = index
+            .values()
+            .flat_map(|parts| parts.iter())
+            .map(|part| part.length)
+            .sum();
+
+        let size_str = if extractor.verbosity >= UnRPA::DEBUG && total_bytes >= 1024 {
+            format!("{} / {total_bytes} B", format_bytes(total_bytes))
+        } else {
+            format_bytes(total_bytes)
+        };
+
+        eprintln!(
+            "Archive : {}\nFormat  : {}\nFiles   : {} ({size_str})\n",
+            extractor.archive_path.display(),
+            version.name(),
+            index.len(),
+        );
+    }
+}
+
 fn list_files(extractor: &UnRPA) -> Result<(), UnRPAError> {
-    extractor.log(
-        UnRPA::INFO,
-        &format!("Listing files in {}:", extractor.archive_path.display()),
-        None,
-    );
     let mut version = match extractor.forced_version {
         Some(v) => v,
         None => extractor.detect_version()?,
     };
     let index = extractor.get_index(&mut version)?;
+
+    print_archive_summary(extractor, version, &index);
+
     for path in index.keys() {
         println!("{path}");
     }
@@ -170,6 +212,9 @@ fn list_files_tree(extractor: &UnRPA) -> Result<(), UnRPAError> {
         None => extractor.detect_version()?,
     };
     let index = extractor.get_index(&mut version)?;
+
+    print_archive_summary(extractor, version, &index);
+
     let mut root = TreeNode::default();
 
     for path in index.keys() {

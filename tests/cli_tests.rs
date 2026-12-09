@@ -195,15 +195,18 @@ fn test_zix_obfuscation_and_pyo_scanner() {
 fn test_cli_list_and_error_exit_codes() {
     let dir = temp_test_dir("cli");
     let archive_path = dir.path().join("sample.rpa");
+    let payload = vec![b'A'; 2048];
     build_rpa3_archive(
         &archive_path,
         0x0102_0304_0506_0708,
-        &[("audio/bgm.ogg", b"", b"OggS")],
+        &[("audio/bgm.ogg", b"", &payload)],
     );
 
     let bin = env!("CARGO_BIN_EXE_unrpa");
+    let archive_str = archive_path.to_str().unwrap();
+
     let list_out = Command::new(bin)
-        .args(["-l", archive_path.to_str().unwrap()])
+        .args(["-l", archive_str])
         .output()
         .unwrap();
     assert!(
@@ -212,7 +215,27 @@ fn test_cli_list_and_error_exit_codes() {
         String::from_utf8_lossy(&list_out.stderr)
     );
     let stdout = String::from_utf8_lossy(&list_out.stdout);
+    let stderr = String::from_utf8_lossy(&list_out.stderr);
     assert!(stdout.contains("audio/bgm.ogg"));
+    assert!(stderr.contains("Format  : RPA-3.0"));
+    assert!(stderr.contains("Files   : 1 (2.00 KiB)"));
+    assert!(!stderr.contains("/ 2048 B"));
+
+    let verbose_out = Command::new(bin)
+        .args(["-v", "-l", archive_str])
+        .output()
+        .unwrap();
+    assert!(verbose_out.status.success());
+    let verbose_stderr = String::from_utf8_lossy(&verbose_out.stderr);
+    assert!(verbose_stderr.contains("Files   : 1 (2.00 KiB / 2048 B)"));
+
+    let silent_out = Command::new(bin)
+        .args(["-s", "-l", archive_str])
+        .output()
+        .unwrap();
+    assert!(silent_out.status.success());
+    assert!(silent_out.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&silent_out.stdout).contains("audio/bgm.ogg"));
 
     let missing_out = Command::new(bin)
         .arg(dir.path().join("does_not_exist.rpa"))
