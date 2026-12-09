@@ -5,20 +5,17 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use tempfile::{Builder, TempDir};
 use unrpa::archive::{ArchiveVersion, RawIndexPart};
 use unrpa::error::UnRPAError;
 use unrpa::extractors::{ExtractOptions, UnRPA};
 use unrpa::zix::{obfuscation_offset, obfuscation_run, obfuscation_sha1, scan_pyo_constants};
 
-fn temp_test_dir(prefix: &str) -> std::path::PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn temp_test_dir(prefix: &str) -> TempDir {
+    Builder::new()
+        .prefix(&format!("unrpa_{prefix}_"))
+        .tempdir()
         .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("unrpa_{prefix}_{nanos}"));
-    fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 fn build_rpa3_archive(path: &Path, key: u64, entries: &[(&str, &[u8], &[u8])]) {
@@ -60,37 +57,35 @@ fn test_archive_version_detection() {
         ..Default::default()
     };
 
-    let rpa3_path = dir.join("game.rpa");
+    let rpa3_path = dir.path().join("game.rpa");
     fs::write(&rpa3_path, b"RPA-3.0 000000000000002a 1234567890abcdef\n").unwrap();
     let extractor = UnRPA::new(rpa3_path, opts.clone()).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa3);
 
-    let rpa2_path = dir.join("legacy.rpa");
+    let rpa2_path = dir.path().join("legacy.rpa");
     fs::write(&rpa2_path, b"RPA-2.0 0000000000000019\n").unwrap();
     let extractor2 = UnRPA::new(rpa2_path, opts.clone()).unwrap();
     assert_eq!(extractor2.detect_version().unwrap(), ArchiveVersion::Rpa2);
 
-    let rpi_path = dir.join("old.rpi");
+    let rpi_path = dir.path().join("old.rpi");
     fs::write(&rpi_path, b"x\x9c").unwrap();
     let extractor1 = UnRPA::new(rpi_path, opts.clone()).unwrap();
     assert_eq!(extractor1.detect_version().unwrap(), ArchiveVersion::Rpa1);
 
-    let bad_path = dir.join("unknown.rpa");
+    let bad_path = dir.path().join("unknown.rpa");
     fs::write(&bad_path, b"NOT-AN-ARCHIVE\n").unwrap();
     let extractor_bad = UnRPA::new(bad_path, opts).unwrap();
     assert!(matches!(
         extractor_bad.detect_version(),
         Err(UnRPAError::UnknownArchive(_))
     ));
-
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn test_rpa3_extraction_with_prefixes() {
     let dir = temp_test_dir("extract");
-    let archive_path = dir.join("data.rpa");
-    let out_dir = dir.join("out");
+    let archive_path = dir.path().join("data.rpa");
+    let out_dir = dir.path().join("out");
 
     // Full 64-bit key (`>= 2^63`) exercises `BigInt` (`LONG1`) pickle deserialization.
     let key = 0xDEAD_BEEF_CAFE_BABE_u64;
@@ -123,15 +118,13 @@ fn test_rpa3_extraction_with_prefixes() {
         fs::read_to_string(out_dir.join("images/logo.txt")).unwrap(),
         "HDR:PNG_PAYLOAD"
     );
-
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
 fn test_zip_slip_path_traversal_blocked() {
     let dir = temp_test_dir("zipslip");
-    let archive_path = dir.join("malicious.rpa");
-    let out_dir = dir.join("nested").join("out");
+    let archive_path = dir.path().join("malicious.rpa");
+    let out_dir = dir.path().join("nested").join("out");
 
     build_rpa3_archive(
         &archive_path,
@@ -152,9 +145,7 @@ fn test_zip_slip_path_traversal_blocked() {
 
     let result = extractor.extract_files();
     assert!(result.is_err());
-    assert!(!dir.join("nested").join("pwned.txt").exists());
-
-    let _ = fs::remove_dir_all(dir);
+    assert!(!dir.path().join("nested").join("pwned.txt").exists());
 }
 
 #[test]
@@ -191,7 +182,7 @@ fn test_zix_obfuscation_and_pyo_scanner() {
 #[test]
 fn test_cli_list_and_error_exit_codes() {
     let dir = temp_test_dir("cli");
-    let archive_path = dir.join("sample.rpa");
+    let archive_path = dir.path().join("sample.rpa");
     build_rpa3_archive(
         &archive_path,
         0x0102_0304_0506_0708,
@@ -212,10 +203,118 @@ fn test_cli_list_and_error_exit_codes() {
     assert!(stdout.contains("audio/bgm.ogg"));
 
     let missing_out = Command::new(bin)
-        .arg(dir.join("does_not_exist.rpa"))
+        .arg(dir.path().join("does_not_exist.rpa"))
         .output()
         .unwrap();
     assert!(!missing_out.status.success());
+}
 
-    let _ = fs::remove_dir_all(dir);
+fn build_rpa1_archive(rpi_path: &Path, rpa_path: &Path, entries: &[(&str, &[u8], &[u8])]) {
+    let mut data = Vec::new();
+    let mut index: BTreeMap<String, Vec<RawIndexPart>> = BTreeMap::new();
+
+    for &(name, prefix, body) in entries {
+        let offset = data.len() as u64;
+        data.extend_from_slice(body);
+        let total_len = (prefix.len() + body.len()) as u64;
+
+        let part = if prefix.is_empty() {
+            RawIndexPart::Simple(offset, total_len)
+        } else {
+            RawIndexPart::Complex(offset, total_len, prefix.to_vec())
+        };
+        index.insert(name.to_owned(), vec![part]);
+    }
+
+    let pickled = serde_pickle::to_vec(&index, serde_pickle::SerOptions::new()).unwrap();
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&pickled).unwrap();
+    let compressed_index = encoder.finish().unwrap();
+
+    fs::write(rpi_path, compressed_index).unwrap();
+    fs::write(rpa_path, data).unwrap();
+}
+
+#[test]
+fn test_rpa1_paired_rpi_and_rpa_extraction() {
+    let dir = temp_test_dir("rpa1");
+    let rpi_path = dir.path().join("archive.rpi");
+    let rpa_path = dir.path().join("archive.rpa");
+    let out_dir = dir.path().join("out");
+
+    build_rpa1_archive(
+        &rpi_path,
+        &rpa_path,
+        &[
+            ("script.rpy", b"", b"label main:\n    pass\n"),
+            ("data.bin", b"PRE:", b"BODY_DATA"),
+        ],
+    );
+
+    let extractor = UnRPA::new(
+        rpi_path,
+        ExtractOptions {
+            output_dir: Some(out_dir.clone()),
+            mkdir: true,
+            jobs: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    extractor.extract_files().unwrap();
+
+    assert_eq!(
+        fs::read_to_string(out_dir.join("script.rpy")).unwrap(),
+        "label main:\n    pass\n"
+    );
+    assert_eq!(
+        fs::read_to_string(out_dir.join("data.bin")).unwrap(),
+        "PRE:BODY_DATA"
+    );
+}
+
+#[test]
+fn test_cli_extract_and_flag_validation() {
+    let dir = temp_test_dir("cli_flags");
+    let archive_path = dir.path().join("sample.rpa");
+    let out_dir = dir.path().join("extracted");
+
+    build_rpa3_archive(
+        &archive_path,
+        0x0102_0304_0506_0708,
+        &[("audio/bgm.ogg", b"", b"OggS")],
+    );
+
+    let bin = env!("CARGO_BIN_EXE_unrpa");
+    let archive_str = archive_path.to_str().unwrap();
+    let out_str = out_dir.to_str().unwrap();
+
+    let extract_out = Command::new(bin)
+        .args(["-m", "-p", out_str, "--force", "rpa-3.0", archive_str])
+        .output()
+        .unwrap();
+    assert!(
+        extract_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&extract_out.stderr)
+    );
+    assert_eq!(fs::read(out_dir.join("audio/bgm.ogg")).unwrap(), b"OggS");
+
+    let mkdir_no_path = Command::new(bin)
+        .args(["-m", archive_str])
+        .output()
+        .unwrap();
+    assert!(!mkdir_no_path.status.success());
+
+    let path_with_list = Command::new(bin)
+        .args(["-l", "-p", out_str, archive_str])
+        .output()
+        .unwrap();
+    assert!(!path_with_list.status.success());
+
+    let offset_no_key = Command::new(bin)
+        .args(["-o", "42", archive_str])
+        .output()
+        .unwrap();
+    assert!(!offset_no_key.status.success());
 }
