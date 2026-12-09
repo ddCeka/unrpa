@@ -6,16 +6,14 @@ description = "Extract files from the RPA archive format (from the Ren'Py Visual
 license = "GPL-3.0-or-later"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
 clap_complete = "4.5"
 flate2 = "1.0"
 indicatif = "0.18"
 positioned-io = "0.3"
 rayon = "1.10"
-serde = { version = "1.0", features = ["derive"] }
-serde_bytes = "0.11"
+serde = { version = "1.0", default-features = false, features = ["std"] }
 serde-pickle = "1.1"
-thiserror = "2.0"
 
 [dev-dependencies]
 tempfile = "3.19"

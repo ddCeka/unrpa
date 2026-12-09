@@ -3,17 +3,45 @@ use crate::zix;
 use clap::ValueEnum;
 use clap::builder::PossibleValue;
 use positioned_io::ReadAt;
-use serde::Serialize;
+use serde::ser::SerializeTuple;
+use serde::{Serialize, Serializer};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
 pub enum RawIndexPart {
     Simple(u64, u64),
-    Complex(u64, u64, #[serde(with = "serde_bytes")] Vec<u8>),
+    Complex(u64, u64, Vec<u8>),
+}
+
+impl Serialize for RawIndexPart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Simple(offset, length) => {
+                let mut tup = serializer.serialize_tuple(2)?;
+                tup.serialize_element(offset)?;
+                tup.serialize_element(length)?;
+                tup.end()
+            }
+            Self::Complex(offset, length, prefix) => {
+                let mut tup = serializer.serialize_tuple(3)?;
+                tup.serialize_element(offset)?;
+                tup.serialize_element(length)?;
+                tup.serialize_element(&BytesWrapper(prefix))?;
+                tup.end()
+            }
+        }
+    }
+}
+
+struct BytesWrapper<'a>(&'a [u8]);
+
+impl Serialize for BytesWrapper<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
 }
 
 #[derive(Debug, Clone)]

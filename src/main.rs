@@ -1,4 +1,4 @@
-use clap::{ArgAction, CommandFactory, Parser};
+use clap::{Arg, ArgAction, Command, value_parser};
 use clap_complete::{Shell, generate};
 use std::collections::BTreeMap;
 use std::io;
@@ -7,111 +7,112 @@ use unrpa::archive::ArchiveVersion;
 use unrpa::error::UnRPAError;
 use unrpa::extractors::{ExtractOptions, UnRPA};
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "unrpa",
-    version,
-    about = "Extract files from the RPA archive format (from the Ren'Py Visual Novel Engine)."
-)]
-struct Cli {
-    #[arg(short = 'v', long = "verbose", action = ArgAction::Count, help = "Increase verbosity (default: 1).")]
-    verbose: u8,
-
-    #[arg(short = 's', long = "silent", action = ArgAction::SetTrue, help = "No non-essential output.")]
-    silent: bool,
-
-    #[arg(
-        short = 'l',
-        long = "list",
-        action = ArgAction::SetTrue,
-        conflicts_with = "tree",
-        help = "List archive contents."
-    )]
-    list: bool,
-
-    #[arg(
-        short = 't',
-        long = "tree",
-        action = ArgAction::SetTrue,
-        conflicts_with = "list",
-        help = "List contents as a tree."
-    )]
-    tree: bool,
-
-    #[arg(
-        short = 'p',
-        long = "path",
-        conflicts_with_all = ["list", "tree"],
-        help = "Extract files to path (default: current directory)."
-    )]
-    path: Option<PathBuf>,
-
-    #[arg(
-        short = 'm',
-        long = "mkdir",
-        action = ArgAction::SetTrue,
-        requires = "path",
-        help = "Create missing directories in extraction path."
-    )]
-    mkdir: bool,
-
-    #[arg(
-        short = 'j',
-        long = "jobs",
-        help = "Number of parallel extraction worker threads."
-    )]
-    jobs: Option<usize>,
-
-    #[arg(
-        long = "completions",
-        value_enum,
-        help = "Generate shell completion script and exit."
-    )]
-    completions: Option<Shell>,
-
-    #[arg(
-        long = "continue-on-error",
-        action = ArgAction::SetTrue,
-        help_heading = "Advanced Arguments",
-        help = "Continue extraction on error."
-    )]
-    continue_on_error: bool,
-
-    #[arg(
-        short = 'f',
-        long = "force",
-        value_enum,
-        ignore_case = true,
-        value_name = "VERSION",
-        help_heading = "Advanced Arguments",
-        help = "Force archive version."
-    )]
-    force: Option<ArchiveVersion>,
-
-    #[arg(
-        short = 'o',
-        long = "offset",
-        requires = "key",
-        help_heading = "Advanced Arguments",
-        help = "Override archive header offset."
-    )]
-    offset: Option<u64>,
-
-    #[arg(
-        short = 'k',
-        long = "key",
-        requires = "offset",
-        help_heading = "Advanced Arguments",
-        help = "Override archive header key."
-    )]
-    key: Option<u64>,
-
-    #[arg(
-        value_name = "FILENAME",
-        required_unless_present = "completions",
-        help = "Archive(s) to extract."
-    )]
-    files: Vec<PathBuf>,
+fn build_cli() -> Command {
+    Command::new("unrpa")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Extract files from the RPA archive format (from the Ren'Py Visual Novel Engine).")
+        .arg(
+            Arg::new("verbose")
+                .short('v')
+                .long("verbose")
+                .action(ArgAction::Count)
+                .help("Increase verbosity (default: 1)."),
+        )
+        .arg(
+            Arg::new("silent")
+                .short('s')
+                .long("silent")
+                .action(ArgAction::SetTrue)
+                .help("No non-essential output."),
+        )
+        .arg(
+            Arg::new("list")
+                .short('l')
+                .long("list")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("tree")
+                .help("List archive contents."),
+        )
+        .arg(
+            Arg::new("tree")
+                .short('t')
+                .long("tree")
+                .action(ArgAction::SetTrue)
+                .conflicts_with("list")
+                .help("List contents as a tree."),
+        )
+        .arg(
+            Arg::new("path")
+                .short('p')
+                .long("path")
+                .value_parser(value_parser!(PathBuf))
+                .conflicts_with_all(["list", "tree"])
+                .help("Extract files to path (default: current directory)."),
+        )
+        .arg(
+            Arg::new("mkdir")
+                .short('m')
+                .long("mkdir")
+                .action(ArgAction::SetTrue)
+                .requires("path")
+                .help("Create missing directories in extraction path."),
+        )
+        .arg(
+            Arg::new("jobs")
+                .short('j')
+                .long("jobs")
+                .value_parser(value_parser!(usize))
+                .help("Number of parallel extraction worker threads."),
+        )
+        .arg(
+            Arg::new("completions")
+                .long("completions")
+                .value_parser(value_parser!(Shell))
+                .help("Generate shell completion script and exit."),
+        )
+        .arg(
+            Arg::new("continue_on_error")
+                .long("continue-on-error")
+                .action(ArgAction::SetTrue)
+                .help_heading("Advanced Arguments")
+                .help("Continue extraction on error."),
+        )
+        .arg(
+            Arg::new("force")
+                .short('f')
+                .long("force")
+                .value_parser(value_parser!(ArchiveVersion))
+                .ignore_case(true)
+                .value_name("VERSION")
+                .help_heading("Advanced Arguments")
+                .help("Force archive version."),
+        )
+        .arg(
+            Arg::new("offset")
+                .short('o')
+                .long("offset")
+                .value_parser(value_parser!(u64))
+                .requires("key")
+                .help_heading("Advanced Arguments")
+                .help("Override archive header offset."),
+        )
+        .arg(
+            Arg::new("key")
+                .short('k')
+                .long("key")
+                .value_parser(value_parser!(u64))
+                .requires("offset")
+                .help_heading("Advanced Arguments")
+                .help("Override archive header key."),
+        )
+        .arg(
+            Arg::new("files")
+                .value_name("FILENAME")
+                .value_parser(value_parser!(PathBuf))
+                .action(ArgAction::Append)
+                .required_unless_present("completions")
+                .help("Archive(s) to extract."),
+        )
 }
 
 #[derive(Default)]
@@ -185,20 +186,37 @@ fn list_files_tree(extractor: &UnRPA) -> Result<(), UnRPAError> {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let mut matches = build_cli().get_matches();
 
-    if let Some(shell) = cli.completions {
-        let mut cmd = Cli::command();
+    if let Some(shell) = matches.remove_one::<Shell>("completions") {
+        let mut cmd = build_cli();
         let name = cmd.get_name().to_string();
         generate(shell, &mut cmd, name, &mut io::stdout());
         return;
     }
 
-    let verbosity = if cli.silent { 0 } else { 1 + cli.verbose };
-    let offset_and_key = cli.offset.zip(cli.key);
+    let silent = matches.get_flag("silent");
+    let verbose = matches.get_count("verbose");
+    let list = matches.get_flag("list");
+    let tree = matches.get_flag("tree");
+    let mkdir = matches.get_flag("mkdir");
+    let continue_on_error = matches.get_flag("continue_on_error");
 
-    if !cli.mkdir
-        && let Some(ref p) = cli.path
+    let path = matches.remove_one::<PathBuf>("path");
+    let jobs = matches.remove_one::<usize>("jobs");
+    let force = matches.remove_one::<ArchiveVersion>("force");
+    let offset = matches.remove_one::<u64>("offset");
+    let key = matches.remove_one::<u64>("key");
+    let files: Vec<PathBuf> = matches
+        .remove_many::<PathBuf>("files")
+        .map(Iterator::collect)
+        .unwrap_or_default();
+
+    let verbosity = if silent { 0 } else { 1 + verbose };
+    let offset_and_key = offset.zip(key);
+
+    if !mkdir
+        && let Some(ref p) = path
         && !p.is_dir()
     {
         cli_error(&format!(
@@ -207,25 +225,25 @@ fn main() {
         ));
     }
 
-    for file_path in cli.files {
+    for file_path in files {
         if !file_path.is_file() {
             cli_error(&format!("No such file: “{}”.", file_path.display()));
         }
 
         let opts = ExtractOptions {
-            output_dir: cli.path.clone(),
+            output_dir: path.clone(),
             verbosity,
-            mkdir: cli.mkdir,
-            forced_version: cli.force,
-            continue_on_error: cli.continue_on_error,
+            mkdir,
+            forced_version: force,
+            continue_on_error,
             offset_and_key,
-            jobs: cli.jobs,
+            jobs,
         };
 
         let run = UnRPA::new(file_path, opts).and_then(|extractor| {
-            if cli.list {
+            if list {
                 list_files(&extractor)
-            } else if cli.tree {
+            } else if tree {
                 list_files_tree(&extractor)
             } else {
                 extractor.extract_files()
