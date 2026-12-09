@@ -123,8 +123,24 @@ impl UnRPA {
 
         match detected.len() {
             0 => {
-                let decoded = String::from_utf8_lossy(&header).trim().to_owned();
-                Err(UnRPAError::UnknownArchive(decoded))
+                if ArchiveVersion::looks_like_rpa3(&header) {
+                    let magic = String::from_utf8_lossy(&header)
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    self.log(
+                        Self::ERROR,
+                        &format!(
+                            "Unknown header “{magic}” matches RPA-3.0 layout; falling back to RPA-3.0."
+                        ),
+                        None,
+                    );
+                    Ok(ArchiveVersion::Rpa3)
+                } else {
+                    let decoded = String::from_utf8_lossy(&header).trim().to_owned();
+                    Err(UnRPAError::UnknownArchive(decoded))
+                }
             }
             1 => Ok(detected[0]),
             _ => {

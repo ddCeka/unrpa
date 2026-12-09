@@ -62,6 +62,18 @@ fn test_archive_version_detection() {
     let extractor = UnRPA::new(rpa3_path, opts.clone()).unwrap();
     assert_eq!(extractor.detect_version().unwrap(), ArchiveVersion::Rpa3);
 
+    let custom_rpa3_path = dir.path().join("custom.rpa");
+    fs::write(
+        &custom_rpa3_path,
+        b"CUSTOM-3 000000000000002a 1234567890abcdef\n",
+    )
+    .unwrap();
+    let extractor_custom = UnRPA::new(custom_rpa3_path, opts.clone()).unwrap();
+    assert_eq!(
+        extractor_custom.detect_version().unwrap(),
+        ArchiveVersion::Rpa3
+    );
+
     let rpa2_path = dir.path().join("legacy.rpa");
     fs::write(&rpa2_path, b"RPA-2.0 0000000000000019\n").unwrap();
     let extractor2 = UnRPA::new(rpa2_path, opts.clone()).unwrap();

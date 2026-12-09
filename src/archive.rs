@@ -121,6 +121,17 @@ impl ArchiveVersion {
         }
     }
 
+    pub fn looks_like_rpa3(first_line: &[u8]) -> bool {
+        let Ok(line) = std::str::from_utf8(first_line) else {
+            return false;
+        };
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        parts.len() == 3
+            && !parts[0].is_empty()
+            && u64::from_str_radix(parts[1], 16).is_ok()
+            && u64::from_str_radix(parts[2], 16).is_ok()
+    }
+
     pub fn find_offset_and_key<R: Read>(
         &mut self,
         archive: R,
