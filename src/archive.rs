@@ -1,10 +1,12 @@
 use crate::error::UnRPAError;
 use crate::zix;
+use clap::ValueEnum;
+use clap::builder::PossibleValue;
 use positioned_io::ReadAt;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +38,16 @@ pub enum ArchiveVersion {
     },
 }
 
+impl ValueEnum for ArchiveVersion {
+    fn value_variants<'a>() -> &'a [Self] {
+        Self::ALL
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(PossibleValue::new(self.name()))
+    }
+}
+
 impl ArchiveVersion {
     pub const ALL: &'static [ArchiveVersion] = &[
         Self::Rpa1,
@@ -58,6 +70,13 @@ impl ArchiveVersion {
             Self::Rpa40 => "RPA-4.0",
             Self::Zix12A => "ZiX-12A",
             Self::Zix12B { .. } => "ZiX-12B",
+        }
+    }
+
+    pub fn data_path(&self, archive_path: &Path) -> PathBuf {
+        match self {
+            Self::Rpa1 => archive_path.with_extension("rpa"),
+            _ => archive_path.to_path_buf(),
         }
     }
 
@@ -150,7 +169,6 @@ impl ArchiveVersion {
                 })?;
                 let mut buf = vec![0u8; amount];
                 let mut filled = 0;
-                // Loop to handle short reads across segment boundaries before XOR decoding.
                 while filled < amount {
                     let n = source.read(&mut buf[filled..])?;
                     if n == 0 {
@@ -184,13 +202,13 @@ pub struct ArchiveView<A> {
 }
 
 impl<A: ReadAt> ArchiveView<A> {
-    pub fn new(archive: Arc<A>, parts: &[ComplexIndexPart]) -> Self {
-        let mut segments = VecDeque::new();
+    pub fn new(archive: Arc<A>, parts: Vec<ComplexIndexPart>) -> Self {
+        let mut segments = VecDeque::with_capacity(parts.len() * 2);
 
         for part in parts {
             let prefix_len = part.prefix.len() as u64;
             if !part.prefix.is_empty() {
-                segments.push_back(SegmentSource::Prefix(Cursor::new(part.prefix.clone())));
+                segments.push_back(SegmentSource::Prefix(Cursor::new(part.prefix)));
             }
             let body_length = part.length.saturating_sub(prefix_len);
             if body_length > 0 {

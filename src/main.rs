@@ -10,7 +10,7 @@ use unrpa::extractors::{ExtractOptions, UnRPA};
 #[derive(Parser, Debug)]
 #[command(
     name = "unrpa",
-    version = "0.1.0",
+    version,
     about = "Extract files from the RPA archive format (from the Ren'Py Visual Novel Engine)."
 )]
 struct Cli {
@@ -41,11 +41,18 @@ struct Cli {
     #[arg(
         short = 'p',
         long = "path",
+        conflicts_with_all = ["list", "tree"],
         help = "Extract files to path (default: current directory)."
     )]
     path: Option<PathBuf>,
 
-    #[arg(short = 'm', long = "mkdir", action = ArgAction::SetTrue, help = "Create missing directories in extraction path.")]
+    #[arg(
+        short = 'm',
+        long = "mkdir",
+        action = ArgAction::SetTrue,
+        requires = "path",
+        help = "Create missing directories in extraction path."
+    )]
     mkdir: bool,
 
     #[arg(
@@ -73,15 +80,18 @@ struct Cli {
     #[arg(
         short = 'f',
         long = "force",
+        value_enum,
+        ignore_case = true,
         value_name = "VERSION",
         help_heading = "Advanced Arguments",
-        help = "Force archive version (RPA-1.0, RPA-2.0, RPA-3.0, ALT-1.0, ZiX-12A, ZiX-12B, RPA-3.2, RPA-4.0)."
+        help = "Force archive version."
     )]
-    force: Option<String>,
+    force: Option<ArchiveVersion>,
 
     #[arg(
         short = 'o',
         long = "offset",
+        requires = "key",
         help_heading = "Advanced Arguments",
         help = "Override archive header offset."
     )]
@@ -90,6 +100,7 @@ struct Cli {
     #[arg(
         short = 'k',
         long = "key",
+        requires = "offset",
         help_heading = "Advanced Arguments",
         help = "Override archive header key."
     )]
@@ -133,13 +144,6 @@ impl TreeNode {
 fn cli_error(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(2);
-}
-
-fn parse_version(name: &str) -> Option<ArchiveVersion> {
-    ArchiveVersion::ALL
-        .iter()
-        .copied()
-        .find(|v| v.name().eq_ignore_ascii_case(name))
 }
 
 fn list_files(extractor: &UnRPA) -> Result<(), UnRPAError> {
@@ -191,33 +195,8 @@ fn main() {
     }
 
     let verbosity = if cli.silent { 0 } else { 1 + cli.verbose };
+    let offset_and_key = cli.offset.zip(cli.key);
 
-    let forced_version = match cli.force {
-        Some(ref v_str) => match parse_version(v_str) {
-            Some(v) => Some(v),
-            None => {
-                let valid: Vec<&str> = ArchiveVersion::ALL.iter().map(|v| v.name()).collect();
-                cli_error(&format!(
-                    "Unrecognised version. Must be one of: {}.",
-                    valid.join(", ")
-                ));
-            }
-        },
-        None => None,
-    };
-
-    let offset_and_key = match (cli.offset, cli.key) {
-        (Some(o), Some(k)) => Some((o, k)),
-        (None, None) => None,
-        _ => cli_error("If you set --key or --offset, you must set both."),
-    };
-
-    if (cli.list || cli.tree) && cli.path.is_some() {
-        cli_error("Option --path: only valid when extracting.");
-    }
-    if cli.mkdir && cli.path.is_none() {
-        cli_error("Option --mkdir: only valid when --path is set.");
-    }
     if !cli.mkdir
         && let Some(ref p) = cli.path
         && !p.is_dir()
@@ -237,7 +216,7 @@ fn main() {
             output_dir: cli.path.clone(),
             verbosity,
             mkdir: cli.mkdir,
-            forced_version,
+            forced_version: cli.force,
             continue_on_error: cli.continue_on_error,
             offset_and_key,
             jobs: cli.jobs,

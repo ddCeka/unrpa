@@ -140,7 +140,14 @@ impl UnRPA {
     ) -> Result<BTreeMap<String, Vec<ComplexIndexPart>>, UnRPAError> {
         let mut file = File::open(&self.archive_path)?;
         let (offset, key) = match self.offset_and_key {
-            Some((o, k)) => (o, Some(k)),
+            Some((o, k)) => {
+                if let ArchiveVersion::Zix12B { details } = version {
+                    let (_, amount) = crate::zix::inspect_zix_loader(&self.archive_path, true)?;
+                    let read_len = amount.ok_or(UnRPAError::IncorrectLoader)?;
+                    *details = Some((k, read_len));
+                }
+                (o, Some(k))
+            }
             None => version.find_offset_and_key(&mut file, &self.archive_path)?,
         };
 
@@ -315,8 +322,8 @@ impl UnRPA {
             fs::create_dir_all(&dir)?;
         }
 
-        // Open archive once so worker threads can read concurrently via `read_at` without locking.
-        let shared_archive = Arc::new(File::open(&self.archive_path)?);
+        let data_path = version.data_path(&self.archive_path);
+        let shared_archive = Arc::new(File::open(&data_path)?);
         let use_progress_bar = self.tty && self.verbosity == Self::INFO;
 
         let pb = if use_progress_bar {
@@ -349,18 +356,20 @@ impl UnRPA {
 
         let extract_result = pool.install(|| {
             tasks
-                .par_iter()
+                .into_par_iter()
                 .try_for_each(|(rel_path, parts, out_path)| {
                     if let Some(ref bar) = pb {
                         bar.set_message(rel_path.clone());
                     } else {
-                        self.log(Self::INFO, rel_path, Some(rel_path));
+                        self.log(Self::INFO, &rel_path, Some(&rel_path));
                     }
 
                     let result = (|| -> Result<(), UnRPAError> {
                         let view = ArchiveView::new(Arc::clone(&shared_archive), parts);
-                        let mut out_file = File::create(out_path)?;
-                        version.postprocess(view, &mut out_file)?;
+                        let out_file = File::create(&out_path)?;
+                        let mut writer = std::io::BufWriter::new(out_file);
+                        version.postprocess(view, &mut writer)?;
+                        std::io::Write::flush(&mut writer)?;
                         Ok(())
                     })();
 
