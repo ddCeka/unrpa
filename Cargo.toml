@@ -19,6 +19,8 @@ serde-pickle = "1.1"
 tempfile = "3.19"
 
 [profile.release]
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+panic = "abort"
